@@ -11,6 +11,7 @@ FORBIDDEN_FILES = re.compile(r"(^|/)\.env(\.|$)|\.(key|pem|p12|pfx|tfplan)$|\.po
 SECRETS = {
     "private key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     "Google API key": re.compile(r"\bAIza[\w-]{30,}|\bAQ\.[\w-]{30,}"),
+    "Groq API key": re.compile(r"\bgsk_\w{20,}"),
     "Konnect token": re.compile(r"\b(kpat|spat)_\w{20,}"),
 }
 SECRET_FIELDS = {"api_key", "client_secret", "personal_access_token", "service_account_json"}

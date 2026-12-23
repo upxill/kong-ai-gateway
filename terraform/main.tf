@@ -49,7 +49,7 @@ resource "konnect_ai_gateway_data_plane_certificate" "main" {
   cert       = file("${path.module}/../certs/data-plane.crt")
 }
 
-# --- Provider: who runs the model ---
+# --- Providers: who runs the models ---
 
 # Tells the gateways to read secrets from their own environment variables that start with AI_
 resource "konnect_ai_gateway_vault" "environment" {
@@ -77,6 +77,27 @@ resource "konnect_ai_gateway_model_provider" "gemini" {
             name = "x-goog-api-key"
             # A reference, not the key: each gateway reads its variable AI_GEMINI_API_KEY
             value = "{vault://${konnect_ai_gateway_vault.environment.env.name}/gemini-api-key}"
+          }]
+        }
+      }
+    }
+  }
+}
+
+# Kong has no Groq type, but Groq uses the OpenAI format. Its address is set on the model below.
+resource "konnect_ai_gateway_model_provider" "groq" {
+  gateway_id = konnect_ai_gateway.main.id
+
+  openai = {
+    name         = "groq"
+    display_name = "Groq"
+    config = {
+      auth = {
+        basic = {
+          headers = [{
+            name = "Authorization"
+            # Each gateway reads its variable AI_GROQ_AUTH, which holds "Bearer <key>"
+            value = "{vault://${konnect_ai_gateway_vault.environment.env.name}/groq-auth}"
           }]
         }
       }
@@ -133,9 +154,13 @@ resource "konnect_ai_gateway_consumer" "caller" {
   type         = "oauth"
 }
 
-# --- Model: what callers ask for ---
+# --- Models: what callers ask for ---
 
-# Apps use the name "chat" and never see the real model
+# Each model has its own address and name, and the caller picks one:
+#   /gemini/v1  gemini
+#   /groq/v1    groq
+#   /v1         chat, the default, which is Gemini
+# max_tokens is the most one answer may use, including the model's thinking.
 resource "konnect_ai_gateway_model" "chat" {
   gateway_id = konnect_ai_gateway.main.id
 
@@ -166,9 +191,63 @@ resource "konnect_ai_gateway_model" "chat" {
       provider = konnect_ai_gateway_model_provider.gemini.gemini.name
       config = {
         gemini = {
-          max_tokens = 4096 # the most one answer may use, including the model's thinking
+          max_tokens = 4096
         }
       }
+    }]
+  }
+}
+
+locals {
+  models = {
+    gemini = {
+      real_model = "gemini-4-hydrogen"
+      provider   = konnect_ai_gateway_model_provider.gemini.gemini.name
+      config     = { gemini = { max_tokens = 4096 } }
+    }
+    groq = {
+      real_model = "openai/gpt-oss-120b"
+      provider   = konnect_ai_gateway_model_provider.groq.openai.name
+      config = {
+        openai = {
+          max_tokens   = 4096
+          upstream_url = "https://api.groq.com/openai/v1/chat/completions"
+        }
+      }
+    }
+  }
+}
+
+resource "konnect_ai_gateway_model" "by_name" {
+  for_each   = local.models
+  gateway_id = konnect_ai_gateway.main.id
+
+  model = {
+    name         = each.key
+    display_name = title(each.key)
+    enabled      = true
+    capabilities = ["generate"]
+    formats      = [{ type = "openai" }]
+    policies     = []
+
+    access = {
+      auth_strategies = [konnect_ai_gateway_auth_strategy.entra.openid_connect.name]
+    }
+
+    config = {
+      route = {
+        paths = ["/${each.key}/v1"]
+        model = {
+          body_param = "model"
+          values     = [each.key]
+        }
+      }
+    }
+
+    targets = [{
+      name     = each.value.real_model
+      provider = each.value.provider
+      config   = each.value.config
     }]
   }
 }
