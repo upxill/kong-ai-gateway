@@ -2,9 +2,11 @@
 
 Reference implementation of Kong AI Gateway 2.x. Konnect hosts the control planes, one per
 region. Two self-managed gateways, east and west, run in Docker behind an HAProxy load balancer. Apps send a
-token from Microsoft Entra ID, and choose a model by its address: `/gemini/v1`, `/groq/v1` or `/nvidia/v1`.
+token from Microsoft Entra ID, and choose a model and version by its address, such as `/groq/v1` or `/groq-20b/v1`.
 The gateway finds the real model behind it, and holds the providers' keys. The MCP servers of app teams are
 published through the same gateways, at `/mcp/<name>`.
+
+App teams ask for a model or an MCP server with one YAML file. Nobody needs to write Terraform for that.
 
 Terraform manages everything in Konnect, through GitHub Actions. Docker Compose runs the gateways.
 
@@ -20,6 +22,15 @@ everything shares one laptop. It is separate from the API gateway project, but s
 [6 Operations](#6-operations) ·
 [7 Troubleshooting](#7-troubleshooting) ·
 [8 Decisions and gaps](#8-design-decisions-and-known-gaps)
+
+**How do I:**
+[add a model](#add-a-model) ·
+[add or change a version](#add-or-change-a-model-version) ·
+[add an MCP server](#add-an-mcp-server) ·
+[let another app in](#let-another-app-in) ·
+[deploy](#applying-changes) ·
+[test MCP](#test-an-mcp-server) ·
+[use MCP in VS Code, Claude Code and Codex](#use-the-mcp-servers-in-vs-code-claude-code-and-codex)
 
 ---
 
@@ -97,6 +108,9 @@ who used which tool, but not what they sent. It removes the caller's token befor
    from its own environment.
 6. It converts the provider's answer to the OpenAI format, including the token counts in `usage`.
 7. HAProxy adds `X-Region` to show which region answered.
+
+For an MCP server, steps 1 to 4 are the same. The gateway then removes the token, checks that the app may use the
+tool, counts the call against the limit, and passes it to the server. A blocked tool gets `403` and never reaches it.
 
 ## 3. Files
 
@@ -194,10 +208,11 @@ bash test.sh "Say hello"
 | 6 | A token from an app that is not a consumer, such as `reports-app` | Refused |
 | 7 | `bash test.sh "Say hello" gemini`, then `groq` and `nvidia` | `200`, with the real model in the `model` field of the answer |
 | 8 | `bash test.sh "Say hello" groq east`, then `groq west` | `200` from that region, without the load balancer |
-| 9 | `python3 test-mcp.py everything` | Only `echo` is listed |
-| 10 | `python3 test-mcp.py everything echo message=hello` | `Echo: hello` |
-| 11 | `python3 test-mcp.py everything get-sum a=2 b=3` | `403`: the server has this tool, but it is not allowed |
-| 12 | **Checks** on a pull request without changes to `terraform/`, `models/` or `mcp/` | No changes, for both regions |
+| 9 | `bash test.sh "Say hello" groq-20b` | `200`, with `openai/gpt-oss-20b` in the `model` field |
+| 10 | `python3 test-mcp.py everything` | Only `echo` is listed |
+| 11 | `python3 test-mcp.py everything echo message=hello` | `Echo: hello` |
+| 12 | `python3 test-mcp.py everything get-sum a=2 b=3` | `403`: the server has this tool, but it is not allowed |
+| 13 | **Checks** on a pull request without changes to `terraform/`, `models/` or `mcp/` | No changes, for both regions |
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/v1/chat/completions \
@@ -352,12 +367,12 @@ access token as its API key. Such clients send the key as `Authorization: Bearer
 | Task | How |
 |---|---|
 | Change the login, apps or default model | Edit `terraform/main.tf`, deploy east, test it, then deploy west. No restart is needed. |
-| Change the real model behind an address | See [Changing the version of a model](#changing-the-version-of-a-model), or edit `targets` in `terraform/main.tf` for `chat`, then deploy |
-| Add a model | See [Onboarding a model](#onboarding-a-model) |
+| Change the real model behind an address | See [Add or change a model version](#add-or-change-a-model-version), or edit `targets` in `terraform/main.tf` for `chat`, then deploy |
+| Add a model | See [Add a model](#add-a-model) |
 | Add a provider | Put its key in `.env.gateway` and recreate the gateways. Then add it to `terraform/main.tf`, to `approved_providers` in `terraform/models.tf`, and to `ci/check_plan.py`. |
-| Add an MCP server | See [Onboarding an MCP server](#onboarding-an-mcp-server) |
+| Add an MCP server | See [Add an MCP server](#add-an-mcp-server) |
 | Replace a provider key | Write a new `.env.gateway` (build step 2), then `docker compose up -d --no-deps --force-recreate east`, test, and repeat for `west` |
-| Let another app call | Add its name and client ID to `callers` in `terraform/main.tf`, and its name to the files of the models and MCP servers it needs, then deploy |
+| Let another app call | See [Let another app in](#let-another-app-in) |
 | Replace a client secret | In Entra ID. The gateway needs no change. |
 | Stop or start one region | `docker compose stop east`, `docker compose start east` |
 | Stop everything | `docker compose down`. Konnect keeps the setup. |
@@ -433,7 +448,7 @@ pull requests and approval issues first.
 
 Never delete the state files themselves. An empty state after `destroy` is correct.
 
-### Onboarding a model
+### Add a model
 
 Ask the app team for:
 
@@ -448,12 +463,50 @@ Ask the app team for:
 | How long may one answer be? | `max_tokens`, which includes the model's thinking |
 | Which apps may use it? A new app also needs its Entra client ID in `callers` in `terraform/main.tf`. | `callers` |
 
-Then:
+This example adds `support-chat`:
 
-1. The app team copies `models/_template.yaml` to `models/<name>.yaml`, fills it in and opens a pull request.
-2. **Checks** refuses a file that breaks a rule, with the file name and the reason.
-3. The platform team reviews it: does the model exist at the provider, is the cost acceptable, and may this data go to that company?
-4. After merging, deploy east as below, run `bash test.sh "Say hello" <name> east`, then deploy west.
+1. Copy the form on a new branch:
+
+   ```bash
+   git checkout main
+   git pull
+   git checkout -b add-support-chat
+   cp models/_template.yaml models/support-chat.yaml
+   ```
+
+2. Fill it in:
+
+   ```yaml
+   owner: support-team@example.com
+   description: Answers customer questions
+   provider: groq
+   data: internal
+   max_tokens: 2048
+   callers: [kong-api]
+   default: 120b
+   versions:
+     120b: openai/gpt-oss-120b
+   ```
+
+3. Open a pull request. **Checks** refuses a file that breaks a rule, with the file name and the reason:
+
+   ```bash
+   git add models/support-chat.yaml
+   git commit -m "Add support-chat"
+   git push -u origin add-support-chat
+   gh pr create --fill
+   gh pr checks --watch
+   ```
+
+4. The platform team reviews it: does the model exist at the provider, is the cost acceptable, and may this data go to
+   that company?
+5. Merge it, deploy east as in [Applying changes](#applying-changes), and test it:
+
+   ```bash
+   bash test.sh "Say hello" support-chat east
+   ```
+
+6. Deploy west, then send the team their address, `/support-chat/v1`, and the name for the `model` field, `support-chat`.
 
 | Rule | Why |
 |---|---|
@@ -467,7 +520,7 @@ Then:
 
 To remove a model, delete its file and approve with `approve east deletes`.
 
-### Changing the version of a model
+### Add or change a model version
 
 One file holds all versions of a model. The app chooses which one it calls:
 
@@ -495,7 +548,7 @@ versions:
 Test each version with `bash test.sh "Say hello" groq-20b east`. `callers`, `data` and `max_tokens` apply to all
 versions. For a different provider, use a second file.
 
-### Onboarding an MCP server
+### Add an MCP server
 
 Ask the app team for:
 
@@ -511,12 +564,55 @@ Ask the app team for:
 | How many calls a minute are needed? | `limit_per_minute` |
 | Does the server need its own key or login? | Not supported yet. Never put a key in the file. |
 
-Then:
+This example adds `orders`:
 
-1. The app team copies `mcp/_template.yaml` to `mcp/<name>.yaml`, fills it in and opens a pull request.
-2. **Checks** refuses a file that breaks a rule, with the file name and the reason.
-3. The platform team reviews it: is the server trusted, is each tool really `read` or `write`, and who needs it?
-4. After merging, deploy east as below, run `python3 test-mcp.py <name> east`, then deploy west.
+1. Copy the form on a new branch:
+
+   ```bash
+   git checkout main
+   git pull
+   git checkout -b add-orders
+   cp mcp/_template.yaml mcp/orders.yaml
+   ```
+
+2. Fill it in. Tools that are not listed stay blocked:
+
+   ```yaml
+   owner: orders-team@example.com
+   description: Look up and cancel orders
+   url: https://orders-mcp.example.com/mcp
+   data: internal
+   limit_per_minute: 60
+   callers: [kong-api]
+   tools:
+     - name: get-order
+       access: read
+     - name: cancel-order
+       access: write
+       callers: [kong-api]
+   ```
+
+3. Open a pull request. **Checks** refuses a file that breaks a rule, with the file name and the reason:
+
+   ```bash
+   git add mcp/orders.yaml
+   git commit -m "Add orders"
+   git push -u origin add-orders
+   gh pr create --fill
+   gh pr checks --watch
+   ```
+
+4. The platform team reviews it: is the server trusted, is each tool really `read` or `write`, and who needs it?
+5. Merge it, deploy east as in [Applying changes](#applying-changes), and test it:
+
+   ```bash
+   python3 test-mcp.py orders east
+   ```
+
+   Only the listed tools may appear.
+
+6. Deploy west, then send the team their address, `/mcp/orders`. To use the server in VS Code, Claude Code or Codex,
+   add it to `.mcp.json` and `.codex/config.toml` too.
 
 | Rule | Why |
 |---|---|
@@ -528,6 +624,24 @@ Then:
 | Unknown fields are refused | A spelling mistake cannot weaken a rule |
 
 To remove a server, delete its file and approve with `approve east deletes`.
+
+### Let another app in
+
+1. Register the app in Entra ID, and add its name and application (client) ID to `callers` in `terraform/main.tf`:
+
+   ```hcl
+   callers = {
+     kong-api    = "f23750c7-ecd1-4ab7-b9cd-18b340dd67eb"
+     support-app = "ITS-CLIENT-ID"
+   }
+   ```
+
+2. Add its name to `callers` in the files of the models and MCP servers it needs.
+3. Open a pull request and deploy.
+
+A registered app can use the default model `chat` straight away, and nothing else until a file names it.
+
+To remove an app, take its name out of all files and out of `callers`, and approve with `approve east deletes`.
 
 ### Applying changes
 
