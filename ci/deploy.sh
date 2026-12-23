@@ -95,7 +95,7 @@ only_approved() {
 }
 
 apply_region() {
-  if grep -qE 'delete.*(auth_strategy|model_provider|vault|consumer_group)\.' "proposal/$TF_WORKSPACE.changes"; then
+  if grep -qE 'delete.*(auth_strategy|model_provider|vault)\.' "proposal/$TF_WORKSPACE.changes"; then
     # Same changes in a safe order: move the models and MCP servers to the new login or provider,
     # then delete the old one
     make_plan -target=konnect_ai_gateway_model.chat -target=konnect_ai_gateway_model.by_name \
@@ -149,7 +149,7 @@ case "${1:-}" in
   apply)
     choose_regions "$(cat proposal/region)"
     # The plan is only valid for the files and state it was made from
-    git diff --quiet "$(cat proposal/commit)" HEAD -- terraform certs mcp ||
+    git diff --quiet "$(cat proposal/commit)" HEAD -- terraform certs mcp models ||
       fail "The files or the state changed after this plan was made. Run Deploy to Konnect again and review the new plan."
     if [ "${ALLOW_DELETES:-false}" != true ] && grep -hq delete proposal/*.changes; then
       fail "Stopped, and nothing was changed. This plan deletes or replaces something. To accept that, comment: approve $(cat proposal/region) deletes"

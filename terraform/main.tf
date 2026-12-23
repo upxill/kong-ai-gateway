@@ -84,7 +84,7 @@ resource "konnect_ai_gateway_model_provider" "gemini" {
   }
 }
 
-# Kong has no Groq or NVIDIA type, but both use the OpenAI format. Their addresses are set on the models below.
+# Kong has no Groq or NVIDIA type, but both use the OpenAI format. Their addresses are in models.tf.
 resource "konnect_ai_gateway_model_provider" "groq" {
   gateway_id = konnect_ai_gateway.main.id
 
@@ -191,11 +191,8 @@ resource "konnect_ai_gateway_policy" "remove_caller_token" {
 
 # --- Models: what callers ask for ---
 
-# Each model has its own address and name, and the caller picks one:
-#   /gemini/v1  gemini
-#   /groq/v1    groq
-#   /nvidia/v1  nvidia
-#   /v1         chat, the default, which is Gemini
+# The default model, at /v1. Every registered app may use it.
+# All other models come from the files in models/, see models.tf.
 # max_tokens is the most one answer may use, including the model's thinking.
 resource "konnect_ai_gateway_model" "chat" {
   gateway_id = konnect_ai_gateway.main.id
@@ -230,70 +227,6 @@ resource "konnect_ai_gateway_model" "chat" {
           max_tokens = 4096
         }
       }
-    }]
-  }
-}
-
-locals {
-  models = {
-    gemini = {
-      real_model = "gemini-4-hydrogen"
-      provider   = konnect_ai_gateway_model_provider.gemini.gemini.name
-      config     = { gemini = { max_tokens = 4096 } }
-    }
-    groq = {
-      real_model = "openai/gpt-oss-120b"
-      provider   = konnect_ai_gateway_model_provider.groq.openai.name
-      config = {
-        openai = {
-          max_tokens   = 4096
-          upstream_url = "https://api.groq.com/openai/v1/chat/completions"
-        }
-      }
-    }
-    nvidia = {
-      real_model = "nvidia/nemotron-3.5-lightning-30b-a3b"
-      provider   = konnect_ai_gateway_model_provider.nvidia.openai.name
-      config = {
-        openai = {
-          max_tokens   = 4096
-          upstream_url = "https://integrate.api.nvidia.com/v1/chat/completions"
-        }
-      }
-    }
-  }
-}
-
-resource "konnect_ai_gateway_model" "by_name" {
-  for_each   = local.models
-  gateway_id = konnect_ai_gateway.main.id
-
-  model = {
-    name         = each.key
-    display_name = title(each.key)
-    enabled      = true
-    capabilities = ["generate"]
-    formats      = [{ type = "openai" }]
-    policies     = [konnect_ai_gateway_policy.remove_caller_token.name]
-
-    access = {
-      auth_strategies = [konnect_ai_gateway_auth_strategy.entra.openid_connect.name]
-    }
-
-    config = {
-      route = {
-        paths = ["/${each.key}/v1"]
-        model = {
-          body_param = "model"
-          values     = [each.key]
-        }
-      }
-    }
-
-    targets = [{
-      name     = each.value.real_model
-      provider = each.value.provider
-      config   = each.value.config
     }]
   }
 }

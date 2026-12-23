@@ -46,6 +46,7 @@ Both regions have the same entities, each in its own control plane.
 | Model provider | `gemini`, `groq`, `nvidia` | Where the model runs, and the key for it | Service |
 | Model | `gemini`, `groq`, `nvidia`, `chat` | The models apps choose from, each with its own address | Route |
 | MCP server | `everything`, `microsoft-learn`, `deepwiki` | Tools of app teams, each server with its own address | Route |
+| Consumer group | `app-kong-api` | One per app. Models allow apps by group. | Consumer group |
 | Consumer group | `nobody` | Has no members. Only this group may use unlisted tools, so nobody can. | Consumer group |
 | Auth strategy | `entra-id` | Validates Entra ID tokens (OpenID Connect) | `openid-connect` plugin |
 | Consumer | `kong-api` | An Entra app that may call. `custom_id` is its client ID | Consumer |
@@ -55,14 +56,14 @@ Both regions have the same entities, each in its own control plane.
 
 ### Models
 
-Each model has its own address, and the caller chooses one:
+Each file in `models/` publishes one model at `/<file name>/v1`, for the apps named in it. The caller chooses one:
 
 | Address | `"model"` in the request | Real model | Provider |
 |---|---|---|---|
 | `/gemini/v1/chat/completions` | `gemini` | `gemini-4-hydrogen` | Google Gemini |
 | `/groq/v1/chat/completions` | `groq` | `openai/gpt-oss-120b` | Groq, through its OpenAI-compatible API |
 | `/nvidia/v1/chat/completions` | `nvidia` | `nvidia/nemotron-3.5-lightning-30b-a3b` | NVIDIA, through its OpenAI-compatible API |
-| `/v1/chat/completions` | `chat` | `gemini-4-hydrogen` | Google Gemini. The default, kept for existing callers. |
+| `/v1/chat/completions` | `chat` | `gemini-4-hydrogen` | Google Gemini. The default, for every registered app. Set in `terraform/main.tf`. |
 
 The address and the `model` field must belong together: `groq` at `/gemini/v1` is refused. Apps never see the
 real model, so it can change without changing any app.
@@ -98,6 +99,8 @@ who used which tool, but not what they sent. It removes the caller's token befor
 | Path | Purpose | In Git |
 |---|---|---|
 | `terraform/main.tf` | Everything that exists in Konnect | Yes |
+| `terraform/models.tf` | Turns the files in `models/` into models, lists the approved providers, and holds the rules | Yes |
+| `models/` | One file per model. `_template.yaml` is the form for app teams. | Yes |
 | `terraform/mcp.tf` | Turns the files in `mcp/` into MCP servers, and holds the rules for them | Yes |
 | `mcp/` | One file per MCP server. `_template.yaml` is the form for app teams. | Yes |
 | `.mcp.json`, `.codex/config.toml` | The MCP servers for VS Code, Claude Code and Codex. No secrets. | Yes |
@@ -190,7 +193,7 @@ bash test.sh "Say hello"
 | 9 | `python3 test-mcp.py everything` | Only `echo` is listed |
 | 10 | `python3 test-mcp.py everything echo message=hello` | `Echo: hello` |
 | 11 | `python3 test-mcp.py everything get-sum a=2 b=3` | `403`: the server has this tool, but it is not allowed |
-| 12 | **Checks** on a pull request without changes to `terraform/` or `mcp/` | No changes, for both regions |
+| 12 | **Checks** on a pull request without changes to `terraform/`, `models/` or `mcp/` | No changes, for both regions |
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/v1/chat/completions \
@@ -345,11 +348,12 @@ access token as its API key. Such clients send the key as `Authorization: Bearer
 | Task | How |
 |---|---|
 | Change the setup | Edit `terraform/main.tf`, deploy east, test it, then deploy west. No restart is needed. |
-| Change the real model behind an address | Edit `local.models`, or `targets` for `chat`, in `terraform/main.tf`, then deploy |
-| Add a model | Add an entry to `local.models`, and allow a new provider in `ci/check_plan.py`. Its key becomes the name and the address. For a new provider, also add its key to `.env.gateway` and recreate the gateways first. |
+| Change the real model behind an address | Edit `model` in its file in `models/`, or `targets` for `chat` in `terraform/main.tf`, then deploy |
+| Add a model | See [Onboarding a model](#onboarding-a-model) |
+| Add a provider | Put its key in `.env.gateway` and recreate the gateways. Then add it to `terraform/main.tf`, to `approved_providers` in `terraform/models.tf`, and to `ci/check_plan.py`. |
 | Add an MCP server | See [Onboarding an MCP server](#onboarding-an-mcp-server) |
 | Replace a provider key | Write a new `.env.gateway` (build step 2), then `docker compose up -d --no-deps --force-recreate east`, test, and repeat for `west` |
-| Let another app call | Add its name and client ID to `callers` in `terraform/main.tf`, then deploy |
+| Let another app call | Add its name and client ID to `callers` in `terraform/main.tf`, and its name to the files of the models and MCP servers it needs, then deploy |
 | Replace a client secret | In Entra ID. The gateway needs no change. |
 | Stop or start one region | `docker compose stop east`, `docker compose start east` |
 | Stop everything | `docker compose down`. Konnect keeps the setup. |
@@ -390,6 +394,39 @@ Git holds the setup and its state, but not the secrets. After cloning the reposi
 
 Do not run `terraform workspace new`. Both workspaces come with the state.
 
+### Onboarding a model
+
+Ask the app team for:
+
+| Question | Field |
+|---|---|
+| What should the model be called? | The file name, which becomes the address `/<name>/v1` and the `model` in requests |
+| Who is contacted about cost or problems? | `owner` |
+| What is it for? | `description` |
+| Which approved provider: `gemini`, `groq` or `nvidia`? | `provider` |
+| Which of its models? | `model`, exactly as the provider writes it |
+| How sensitive is the data they will send? | `data` |
+| How long may one answer be? | `max_tokens`, which includes the model's thinking |
+| Which apps may use it? A new app also needs its Entra client ID in `callers` in `terraform/main.tf`. | `callers` |
+
+Then:
+
+1. The app team copies `models/_template.yaml` to `models/<name>.yaml`, fills it in and opens a pull request.
+2. **Checks** refuses a file that breaks a rule, with the file name and the reason.
+3. The platform team reviews it: does the model exist at the provider, is the cost acceptable, and may this data go to that company?
+4. After merging, deploy east as below, run `bash test.sh "Say hello" <name> east`, then deploy west.
+
+| Rule | Why |
+|---|---|
+| `provider` is on the approved list | Teams cannot send data to an unknown company, and never handle a provider key |
+| `confidential` data needs a provider approved for it. None is so far. | It leaves the company |
+| `max_tokens` is from 1 to 4096 | Caps the cost of one answer |
+| `callers` names registered apps | Only those apps can use the model |
+| The name is not `chat`, `mcp` or `v1` | Those addresses are taken |
+| Unknown fields are refused | A spelling mistake cannot weaken a rule |
+
+To remove a model, delete its file and approve with `approve east deletes`.
+
 ### Onboarding an MCP server
 
 Ask the app team for:
@@ -426,7 +463,7 @@ To remove a server, delete its file and approve with `approve east deletes`.
 
 ### Applying changes
 
-Changes to `terraform/` and `mcp/` go through GitHub. The only secret it needs is `KONNECT_TOKEN`.
+Changes to `terraform/`, `models/` and `mcp/` go through GitHub. The only secret it needs is `KONNECT_TOKEN`.
 
 1. Make the change on a branch and open a pull request.
 2. **Checks** validates the files, looks for leaked keys, and shows the plan of each region on the run's summary page.
@@ -475,7 +512,7 @@ be approved. Pull requests run the same checks, except the last one:
 
 | Check | Protects against |
 |---|---|
-| Every model requires an Entra ID login from a registered app | An open model that anyone can use |
+| Every model requires an Entra ID login, and all but the default name the apps that may use them | A model that anyone can use |
 | Every model has a limit of 4,096 tokens or less per answer | Unexpected cost |
 | Models call only allowed providers, over HTTPS | Sending questions to an unknown company |
 | Every MCP server needs a login, blocks unlisted tools, and has a limit and a log | A tool that anyone can use, or use without a trace |
@@ -535,8 +572,9 @@ answering with the setup they have.
 | `Saved plan is stale` | The plan was already applied, or the state changed since | Run `plan` again |
 | `Required plugins are not installed` on GitHub | The lock file has no fingerprint of the provider for Linux | See the command below |
 | `400`, `401` or `403` with an error from a provider | That provider's key is missing, wrong or restricted. The Groq and NVIDIA values must start with `Bearer `. | Check `.env.gateway`, then recreate the gateways |
+| `403` from a model | The app is not in `callers` in that model's file | Add it, then deploy |
 | `401`, `Invalid issuer` from NVIDIA | NVIDIA received the caller's Entra ID token instead of its own key | The provider needs its key under `auth.headers`, and the model needs the policy `remove-caller-token` |
-| `410`, "reached its end of life" | The provider has retired the model | Pick another from the provider's model list, test it, and change `real_model` in `terraform/main.tf`. Callers change nothing. |
+| `410`, "reached its end of life" | The provider has retired the model | Pick another from the provider's model list, test it, and change `model` in its file in `models/`. Callers change nothing. |
 | `429` | The provider's limit is used up | Wait, or use a paid tier |
 | Answer cut short, `finish_reason: length` | It reached `max_tokens`, which includes thinking | Raise `max_tokens` in `terraform/main.tf` |
 | Connection refused, `ECONNREFUSED` | The load balancer is not running, or Postman runs in a browser without its desktop agent | `docker compose up -d`, or use the Postman app |
@@ -556,7 +594,7 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | AI Gateway 2.x, not AI plugins on the API gateway | Providers and models are separate entities, and the API gateway is unaffected | decK does not manage it in Konnect |
 | Terraform for Konnect | Changes are reviewed as a plan, and removed items are deleted | Its state must be protected and kept current |
 | One address per model, chosen by the caller | Each app decides on quality, speed and cost | The caller must handle a busy provider |
-| One file per MCP server | App teams fill in a form and need no Terraform | A new field needs a change in `mcp.tf` |
+| One file per model and per MCP server | App teams fill in a form and need no Terraform | A new field needs a change in `models.tf` or `mcp.tf` |
 | MCP requests are passed through | The app team keeps control of its server and tools | The gateway supports only servers that use Streamable HTTP |
 | Approval in an issue | GitHub's own approval step needs a public repository or an Enterprise plan | Anyone who can write to the repository can approve, including the author |
 | Docker Compose for the gateways | Keeps the provider keys out of the Terraform state | Two tools to run |
@@ -576,6 +614,6 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | No token limit per app | One caller can use the whole budget | Limit tokens, with a counter shared by both regions |
 | No prompt checks | Any text is sent to the chosen provider | Add a prompt guard and personal data removal |
 | Providers retire models, and nothing here warns about it | `410` until the model is changed | Check the provider's model list now and then, or run `test.sh` for each model on a schedule |
-| No scope or role check | Any registered caller can use every model | Define app roles and set `roles_required` |
+| No budget per app | `max_tokens` limits one answer, not the total of a day | Limit tokens per app |
 | Plain HTTP on `localhost` | Tokens travel unencrypted. Acceptable on one machine only. | Add TLS to the load balancer |
 | The pipeline does not test the live gateway | It checks the setup, not the answers | Run `test.sh` after a deployment, or host the gateways where GitHub can reach them |
