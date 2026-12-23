@@ -5,6 +5,7 @@ provider "registry.terraform.io/kong/konnect" {
   version     = "3.33.0"
   constraints = "~> 3.33"
   hashes = [
+    "h1:TtWlBAz5Kuy+M0gVhxqx1mcNeCk2ho6NYHL7gPlpB7M=",
     "h1:j2HmpZJcNeU1vsZ6NbXdrOq7MUcUugTYfAU0XWVQIuY=",
     "zh:0350acc95d0ad52c521dc3c333fcdb877a8af38cc8bcceb3f8fd2811a6627550",
     "zh:186cff910444651df1bde04a14b206a7c503b104e405f6defb1d27bcabe7c91b",
