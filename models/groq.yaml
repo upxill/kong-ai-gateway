@@ -6,5 +6,9 @@ max_tokens: 4096
 callers: [kong-api]
 default: 120b
 versions:
-  120b: openai/gpt-oss-120b
-  20b: openai/gpt-oss-20b
+  120b:
+    model: openai/gpt-oss-120b
+    tokens_per_minute: 5000
+  20b:
+    model: openai/gpt-oss-20b
+    tokens_per_minute: 2000

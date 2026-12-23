@@ -6,4 +6,6 @@ max_tokens: 4096
 callers: [kong-api]
 default: v4
 versions:
-  v4: gemini-4-hydrogen
+  v4:
+    model: gemini-4-hydrogen
+    tokens_per_minute: 10000

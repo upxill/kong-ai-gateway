@@ -44,6 +44,13 @@ services:
     ports:
       - 127.0.0.1:8102:8000  # west only, for testing
 
+  # Counts the tokens each app uses, for both regions together. Only holds the last minutes, so nothing is saved.
+  # Without it, each gateway counts on its own. In production: a copy in the other region, with TLS and a password.
+  redis:
+    image: redis:7-alpine
+    container_name: ai-redis
+    command: redis-server --save "" --appendonly no --maxmemory 64mb --maxmemory-policy volatile-ttl
+
   # The official MCP test server. Plays the part of an app team, see mcp/everything.yaml
   mcp-everything:
     image: node:24-alpine

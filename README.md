@@ -47,6 +47,7 @@ everything shares one laptop. It is separate from the API gateway project, but s
 | `ai-lb` (HAProxy) | Health checks, round robin, failover | Azure Front Door |
 | Entra ID | Issues access tokens (OAuth 2.0 client credentials) | Same |
 | Gemini, Groq, NVIDIA | Answer the questions. The caller chooses. | Same |
+| `ai-redis` (Redis) | Counts the tokens each app uses, for both regions together | Azure Cache for Redis, with a copy in the other region |
 | MCP servers | Offer tools to apps. Microsoft Learn and DeepWiki are on the internet. The test server `mcp-everything` runs in Docker and is not in the diagram. | The servers of the app teams |
 | Agents | Work on a whole task by themselves. Lex.NY and Agent Tools are public agents on the internet. | The agents of the app teams |
 
@@ -60,6 +61,7 @@ Both regions have the same entities, each in its own control plane.
 | Model | `gemini`, `groq`, `nvidia`, one for each version such as `groq-20b`, and `chat` | The models apps choose from, each with its own address | Route |
 | MCP server | `everything`, `microsoft-learn`, `deepwiki` | Tools of app teams, each server with its own address | Route |
 | Agent | `ny-law`, `agent-tools` | A2A agents of app teams, each with its own address | Route |
+| Policy | `tokens-groq-20b-2000` and others | The token limit of each model version | `ai-rate-limiting-advanced` plugin |
 | Policy | `limit-10-per-minute` | The limits of the agents, one policy for each number in use | `rate-limiting` plugin |
 | Consumer group | `app-kong-api`, `app-reports-app` | One per app. Models and agents allow apps by group. | Consumer group |
 | Consumer group | `nobody` | Has no members. Only this group may use unlisted tools, so nobody can. | Consumer group |
@@ -87,6 +89,25 @@ and, if it matters, the version: `/<file name>/v1` for the default version, or `
 
 The address and the `model` field must belong together: `groq` at `/gemini/v1` is refused. Apps never see the
 real model, so the default version can change without changing any app.
+
+### Token limits
+
+Each version has its own limit, `tokens_per_minute` in the model's file. It counts questions and answers, for each app
+separately. When it is used up, the app gets `429` until the minute has passed.
+
+| Version | Tokens a minute for each app |
+|---|---|
+| `gemini-v4` | 10,000 |
+| `groq-120b` | 5,000 |
+| `groq-20b` | 2,000 |
+| `nvidia-v3-5` | 10,000 |
+| `chat` | 10,000, set in `terraform/models.tf` |
+
+- The default address counts with its version: `groq` and `groq-120b` share one count.
+- Both regions write to the same Redis, so an app cannot use its limit twice.
+- The gateway checks before a request and counts after the answer. The last answer can go over the limit, by at most
+  `max_tokens` for each request that runs at that moment.
+- If Redis is down, each gateway counts on its own until it is back.
 
 ### MCP servers
 
@@ -127,6 +148,8 @@ app can use the whole agent or nothing: the gateway cannot allow single skills, 
 6. It converts the provider's answer to the OpenAI format, including the token counts in `usage`.
 7. HAProxy adds `X-Region` to show which region answered.
 
+For a model, it also checks the token limit of the app before step 5, and counts the tokens after step 6.
+
 For an MCP server, steps 1 to 4 are the same. The gateway then removes the token, checks that the app may use the
 tool, counts the call against the limit, and passes it to the server. A blocked tool gets `403` and never reaches it.
 For an agent, it checks that the app may use the agent, instead of a tool.
@@ -142,12 +165,13 @@ For an agent, it checks that the app may use the agent, instead of a tool.
 | `mcp/` | One file per MCP server. `_template.yaml` is the form for app teams. | Yes |
 | `terraform/agents.tf` | Turns the files in `agents/` into agents with their limits, and holds the rules for them | Yes |
 | `agents/` | One file per agent. `_template.yaml` is the form for app teams. | Yes |
+| `test-tokens.sh` | Uses up a token limit, and checks that both regions refuse it | Yes |
 | `test-access.sh` | Checks that an app without access is kept out | Yes |
 | `test-agent.py` | Shows the card of an agent and sends it a task through the gateway | Yes |
 | `.mcp.json`, `.codex/config.toml` | The MCP servers for VS Code, Claude Code and Codex. No secrets. | Yes |
 | `test-mcp.py` | Lists and uses the tools of an MCP server through the gateway | Yes |
 | `terraform/terraform.tfstate.d/` | Terraform's record of what it created, one file per region. No secrets. | Yes |
-| `compose.yaml` | East, west, the load balancer and the MCP test server | Yes |
+| `compose.yaml` | East, west, the load balancer, Redis and the MCP test server | Yes |
 | `haproxy.cfg` | Load balancing and health checks | Yes |
 | `test.sh` | Gets a token and asks a test question | Yes |
 | `.github/workflows/checks.yml` | Validates every pull request and shows its plan | Yes |
@@ -223,7 +247,7 @@ bash test.sh "Say hello"
 
 | # | Test | Expected |
 |---|---|---|
-| 1 | `docker compose ps` | `ai-east`, `ai-west`, `ai-lb` and `mcp-everything` running |
+| 1 | `docker compose ps` | `ai-east`, `ai-west`, `ai-lb`, `ai-redis` and `mcp-everything` running |
 | 2 | `test.sh` twice | `200`, from a different region each time |
 | 3 | `docker compose stop east`, then `test.sh` | `200` from west |
 | 4 | `docker compose start east`, wait 20 seconds, then `test.sh` twice | East answers again |
@@ -236,7 +260,8 @@ bash test.sh "Say hello"
 | 11 | `python3 test-mcp.py everything echo message=hello` | `Echo: hello` |
 | 12 | `python3 test-mcp.py everything get-sum a=2 b=3` | `403`: the server has this tool, but it is not allowed |
 | 13 | `python3 test-agent.py ny-law "What is the statute of limitations for breach of contract in New York?"` | An answer with sources, and `State: completed` |
-| 14 | **Checks** on a pull request without changes to `terraform/`, `models/`, `mcp/` or `agents/` | No changes, for both regions |
+| 14 | `bash test-tokens.sh` | `PASS` on every line: after using up `groq-20b` in east, west refuses it too |
+| 15 | **Checks** on a pull request without changes to `terraform/`, `models/`, `mcp/` or `agents/` | No changes, for both regions |
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/v1/chat/completions \
@@ -504,6 +529,7 @@ Ask the app team for:
 | What is it for? | `description` |
 | Which approved provider: `gemini`, `groq` or `nvidia`? | `provider` |
 | Which of its models? | `versions`, with the name exactly as the provider writes it, and `default` for the usual one |
+| How many tokens a minute does each app need? | `tokens_per_minute` of each version |
 | How sensitive is the data they will send? | `data` |
 | How long may one answer be? | `max_tokens`, which includes the model's thinking |
 | Which apps may use it? A new app also needs its Entra client ID in `callers` in `terraform/main.tf`. | `callers` |
@@ -530,7 +556,9 @@ This example adds `support-chat`:
    callers: [kong-api]
    default: 120b
    versions:
-     120b: openai/gpt-oss-120b
+     120b:
+       model: openai/gpt-oss-120b
+       tokens_per_minute: 5000
    ```
 
 3. Open a pull request. **Checks** refuses a file that breaks a rule, with the file name and the reason:
@@ -559,6 +587,7 @@ This example adds `support-chat`:
 | `confidential` data needs a provider approved for it. None is so far. | It leaves the company |
 | `default` is one of the versions in the file | Apps that name no version always get an answer |
 | `max_tokens` is from 1 to 4096 | Caps the cost of one answer |
+| `tokens_per_minute` is from 500 to 100,000 | One app cannot flood a model |
 | `callers` names registered apps | Only those apps can use the model |
 | The name is not `chat`, `mcp`, `agents` or `v1` | Those addresses are taken |
 | Unknown fields are refused | A spelling mistake cannot weaken a rule |
@@ -573,8 +602,12 @@ One file holds all versions of a model. The app chooses which one it calls:
 # models/groq.yaml
 default: 120b
 versions:
-  120b: openai/gpt-oss-120b
-  20b: openai/gpt-oss-20b
+  120b:
+    model: openai/gpt-oss-120b
+    tokens_per_minute: 5000
+  20b:
+    model: openai/gpt-oss-20b
+    tokens_per_minute: 2000
 ```
 
 | The app asks for | It gets |
@@ -585,10 +618,11 @@ versions:
 
 | Task | Change in the file |
 |---|---|
-| Add a version | Add a line under `versions` |
+| Add a version | Add it under `versions` |
+| Change its token limit | Change `tokens_per_minute`. The old limit is replaced, so approve with `approve east deletes`. |
 | Make it the usual one | Change `default`. Apps that name no version move to it. |
 | Go back | Change `default` back |
-| Remove a version | Tell the apps that name it, delete its line, and approve with `approve east deletes` |
+| Remove a version | Tell the apps that name it, delete it, and approve with `approve east deletes` |
 
 Test each version with `bash test.sh "Say hello" groq-20b east`. `callers`, `data` and `max_tokens` apply to all
 versions. For a different provider, use a second file.
@@ -822,6 +856,7 @@ be approved. Pull requests run the same checks, except the last one:
 |---|---|
 | Every model requires an Entra ID login, and all but the default name the apps that may use them | A model that anyone can use |
 | Every model has a limit of 4,096 tokens or less per answer | Unexpected cost |
+| Every model limits the tokens a minute of each app, counted for both regions together | One app using up a model for everyone |
 | Models call only allowed providers, over HTTPS | Sending questions to an unknown company |
 | Every MCP server needs a login, blocks unlisted tools, and has a limit and a log | A tool that anyone can use, or use without a trace |
 | Every provider has a key, and only as a reference to the vault | A model that cannot answer, or a key in the state or in an issue |
@@ -888,7 +923,8 @@ answering with the setup they have.
 | `403` from a model | The app is not in `callers` in that model's file | Add it, then deploy |
 | `401`, `Invalid issuer` from NVIDIA | NVIDIA received the caller's Entra ID token instead of its own key | The provider needs its key under `auth.headers`, and the model needs the policy `remove-caller-token` |
 | `410`, "reached its end of life" | The provider has retired the model | Pick another from the provider's model list, test it, and change it under `versions` in the file in `models/`. Callers of the default version change nothing. |
-| `429` | The provider's limit is used up | Wait, or use a paid tier |
+| `429`, `rate limit exceeded` with the provider in the message | The app used up its `tokens_per_minute` | Wait a minute, or raise it in the model's file |
+| `429` with another message | The provider's own limit is used up | Wait, or use a paid tier |
 | Answer cut short, `finish_reason: length` | It reached `max_tokens`, which includes thinking | Raise `max_tokens` in the model's file in `models/`, or in `terraform/main.tf` for `chat` |
 | Connection refused, `ECONNREFUSED` | The load balancer is not running, or Postman runs in a browser without its desktop agent | `docker compose up -d`, or use the Postman app |
 
@@ -917,6 +953,9 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | The API gateway's Entra app is reused | Nothing new to register | One token works on both gateways |
 | Readiness check on `/status/ready` | A gateway gets traffic only once it has its setup | Does not detect a failing provider |
 | Another region is tried only if the connection fails | A question is never sent, or paid for, twice | An error from a provider goes back to the app |
+| Token limits per minute, not per day | Protects a model from one busy app, and nobody is locked out for long | Does not cap the cost of a day |
+| One count for both regions | The load balancer sends an app to both, so with separate counts it could use twice its limit | Both regions depend on one Redis |
+| A limit for each version | Versions differ in price and speed | An app that uses two versions has two limits |
 | `max_tokens` of 4096 | Caps the cost of one answer | Long answers can be cut short |
 
 | Gap | Effect | Next step |
@@ -924,7 +963,8 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | VS Code, Claude Code and Codex use the token of an app | It must be renewed by hand every hour, and the logs do not show who used a tool | Build the [sign-in per person](#planned-sign-in-per-person) |
 | MCP servers and agents that need their own login are not supported | Only open or internal ones can be added | Add a vault reference, as for the providers |
 | `read` and `write` are what the app team says | The gateway cannot tell what a tool or an agent does | Check it during the review |
-| No token budget per app | `max_tokens` limits one answer, but one app can still use the whole budget | Limit tokens, with a counter shared by both regions |
+| No limit per day or in money | 5,000 tokens a minute can still be 7.2 million a day | Add a second limit with a longer window |
+| Redis runs once, without TLS or a password | Enough inside Docker on one machine only. Without it, each region counts on its own. | A managed Redis with a copy in the other region |
 | No prompt checks | Any text is sent to the chosen provider | Add a prompt guard and personal data removal |
 | Providers retire models, and nothing here warns about it | `410` until the model is changed | Check the provider's model list now and then, or run `test.sh` for each model on a schedule |
 | Plain HTTP on `localhost` | Tokens travel unencrypted. Acceptable on one machine only. | Add TLS to the load balancer |

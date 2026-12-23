@@ -6,4 +6,6 @@ max_tokens: 4096
 callers: [kong-api]
 default: v3-5
 versions:
-  v3-5: nvidia/nemotron-3.5-lightning-30b-a3b
+  v3-5:
+    model: nvidia/nemotron-3.5-lightning-30b-a3b
+    tokens_per_minute: 10000

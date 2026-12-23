@@ -204,7 +204,7 @@ resource "konnect_ai_gateway_model" "chat" {
     enabled      = true
     capabilities = ["generate"]
     formats      = [{ type = "openai" }]
-    policies     = [konnect_ai_gateway_policy.remove_caller_token.name]
+    policies     = local.model_policies["chat"] # its token limit is in models.tf
 
     access = {
       auth_strategies = [konnect_ai_gateway_auth_strategy.entra.openid_connect.name]
