@@ -47,7 +47,7 @@ everything shares one laptop. It is separate from the API gateway project, but s
 | `ai-lb` (HAProxy) | Health checks, round robin, failover | Azure Front Door |
 | Entra ID | Issues access tokens (OAuth 2.0 client credentials) | Same |
 | Gemini, Groq, NVIDIA | Answer the questions. The caller chooses. | Same |
-| `ai-redis` (Redis) | Counts the tokens each app uses, for both regions together | Azure Cache for Redis, with a copy in the other region |
+| `ai-redis` (Redis) | Counts the tokens each app uses. East and west do not share the count yet, see [Token limits](#token-limits). | Azure Cache for Redis, with a copy in the other region |
 | MCP servers | Offer tools to apps. Microsoft Learn and DeepWiki are on the internet. The test server `mcp-everything` runs in Docker and is not in the diagram. | The servers of the app teams |
 | Agents | Work on a whole task by themselves. Lex.NY and Agent Tools are public agents on the internet. | The agents of the app teams |
 
@@ -104,11 +104,38 @@ separately. When it is used up, the app gets `429` until the minute has passed.
 | `chat` | 10,000, set in `terraform/models.tf` |
 
 - The default address counts with its version: `groq` and `groq-120b` share one count.
-- Both regions write to the same Redis and count an app by its Entra client ID, so it cannot use its limit twice. Its
-  internal ID in Konnect would not work, because each region gives it another one.
-- The gateway checks before a request and counts after the answer. The last answer can go over the limit, by at most
-  `max_tokens` for each request that runs at that moment.
 - If Redis is down, each gateway counts on its own until it is back.
+
+**Known problem:** east and west do not share the count yet, although both write to the same Redis. The load balancer
+sends an app to both, so it can use up to twice its limit. `bash test-tokens.sh` shows this as one `FAIL`.
+
+How a request is counted, for example `kong-api` asking `groq-20b`:
+
+1. The gateway checks the token and finds the app.
+2. It asks Redis how many tokens the app has used on this version in the last minute.
+3. At 2,000 or more, the app gets `429` and the provider is never called.
+4. Below that, the question goes to Groq, and the answer comes back with the number of tokens it used.
+5. The gateway adds that number to the count in Redis.
+
+The count changes after the answer, so the last answer can go over the limit, by at most `max_tokens` and the length
+of the question for each request that runs at that moment. It is a soft limit.
+
+`terraform/models.tf` makes one policy for each version from the files in `models/`:
+
+| Setting | Value | Why |
+|---|---|---|
+| `limit`, `window_size` | `tokens_per_minute`, 60 seconds | From the model's file |
+| `tokens_count_strategy` | `total_tokens` | Questions and answers both cost money |
+| `match` | `consumer`, by `custom_id` | Each app has its own count. Its Entra client ID is the same in both regions, its internal ID is not. |
+| `strategy`, `sync_rate` | `redis`, `0` | Every count is written at once |
+| `namespace` | `tokens-groq-20b` | One count for a version, whichever address the app uses |
+
+Redis holds one entry for each version and minute, such as `1798069860:60:tokens-groq-20b`: when the minute started,
+its length in seconds, and the version. To see the entries of the last minutes:
+
+```bash
+docker compose exec -T redis redis-cli --scan
+```
 
 ### MCP servers
 
@@ -149,7 +176,8 @@ app can use the whole agent or nothing: the gateway cannot allow single skills, 
 6. It converts the provider's answer to the OpenAI format, including the token counts in `usage`.
 7. HAProxy adds `X-Region` to show which region answered.
 
-For a model, it also checks the token limit of the app before step 5, and counts the tokens after step 6.
+For a model, it also checks the token limit of the app before step 5, and counts the tokens after step 6. See
+[Token limits](#token-limits).
 
 For an MCP server, steps 1 to 4 are the same. The gateway then removes the token, checks that the app may use the
 tool, counts the call against the limit, and passes it to the server. A blocked tool gets `403` and never reaches it.
@@ -166,7 +194,7 @@ For an agent, it checks that the app may use the agent, instead of a tool.
 | `mcp/` | One file per MCP server. `_template.yaml` is the form for app teams. | Yes |
 | `terraform/agents.tf` | Turns the files in `agents/` into agents with their limits, and holds the rules for them | Yes |
 | `agents/` | One file per agent. `_template.yaml` is the form for app teams. | Yes |
-| `test-tokens.sh` | Uses up a token limit, and checks that both regions refuse it | Yes |
+| `test-tokens.sh` | Uses up a token limit in east, and checks that west refuses it too | Yes |
 | `test-token-removal.sh` | Checks that a server never sees the caller's token | Yes |
 | `test-access.sh` | Checks that an app without access is kept out | Yes |
 | `test-agent.py` | Shows the card of an agent and sends it a task through the gateway | Yes |
@@ -262,7 +290,7 @@ bash test.sh "Say hello"
 | 11 | `python3 test-mcp.py everything echo message=hello` | `Echo: hello` |
 | 12 | `python3 test-mcp.py everything get-sum a=2 b=3` | `403`: the server has this tool, but it is not allowed |
 | 13 | `python3 test-agent.py ny-law "What is the statute of limitations for breach of contract in New York?"` | An answer with sources, and `State: completed` |
-| 14 | `bash test-tokens.sh` | `PASS` on every line: after using up `groq-20b` in east, west refuses it too |
+| 14 | `bash test-tokens.sh` | `PASS` on every line. The line about west fails for now, see [Token limits](#token-limits). |
 | 15 | `bash test-token-removal.sh` | `PASS`: no request reached the MCP test server with a token |
 | 16 | **Checks** on a pull request without changes to `terraform/`, `models/`, `mcp/` or `agents/` | No changes, for both regions |
 
@@ -859,7 +887,7 @@ be approved. Pull requests run the same checks, except the last one:
 |---|---|
 | Every model requires an Entra ID login, and all but the default name the apps that may use them | A model that anyone can use |
 | Every model has a limit of 4,096 tokens or less per answer | Unexpected cost |
-| Every model limits the tokens a minute of each app, counted for both regions together | One app using up a model for everyone |
+| Every model limits the tokens a minute of each app, and is set to count for both regions together | One app using up a model for everyone |
 | Models call only allowed providers, over HTTPS | Sending questions to an unknown company |
 | Every MCP server needs a login, blocks unlisted tools, and has a limit and a log | A tool that anyone can use, or use without a trace |
 | Every provider has a key, and only as a reference to the vault | A model that cannot answer, or a key in the state or in an issue |
@@ -917,7 +945,7 @@ answering with the setup they have.
 | `403` from `/agents/...` | The app is not in `callers` in that agent's file | Add it, then deploy |
 | `403` with `error code: 1010` from `/agents/...` | The website protection of the agent, not the gateway. It refuses programs that do not say who they are. | Send a `User-Agent` header with the name of the app |
 | `429` from `/agents/...` | The limit in the agent's file, or the agent's own limit | Wait, or raise `limit_per_minute` |
-| `test-tokens.sh` says that west still answers | The regions do not share the count | Check `docker compose exec redis redis-cli ping`, and that the policy counts by `custom_id` |
+| `test-tokens.sh` says that west still answers | The regions do not share the count, a known problem, see [Token limits](#token-limits) | Check `docker compose exec redis redis-cli ping`, and that the policy counts by `custom_id` |
 | `502` or `503` from `/mcp/everything` | The test server is not running, or still starting | `docker compose up -d`, then `docker compose logs mcp-everything` |
 | `AADSTS7000215` | Entra ID does not accept the client secret | Create one with `az ad app credential reset --append` |
 | `The files or the state changed after this plan was made` | Another change or deployment came in between, or the plan was already applied | Run **Deploy to Konnect** again and review the new plan |
@@ -958,13 +986,14 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | Readiness check on `/status/ready` | A gateway gets traffic only once it has its setup | Does not detect a failing provider |
 | Another region is tried only if the connection fails | A question is never sent, or paid for, twice | An error from a provider goes back to the app |
 | Token limits per minute, not per day | Protects a model from one busy app, and nobody is locked out for long | Does not cap the cost of a day |
-| One count for both regions | The load balancer sends an app to both, so with separate counts it could use twice its limit | Both regions depend on one Redis |
+| One count for both regions | The load balancer sends an app to both, so with separate counts it could use twice its limit | Both regions depend on one Redis. Not working yet. |
 | A limit for each version | Versions differ in price and speed | An app that uses two versions has two limits |
 | One policy for everything removes the callers' tokens, and each model or agent has one policy of its own | Nothing can be published without the token rule. Konnect does not keep the order of several policies, which Terraform reports as a change every time. | A further rule for one model must also become a policy for everything, or replace its limit |
 | `max_tokens` of 4096 | Caps the cost of one answer | Long answers can be cut short |
 
 | Gap | Effect | Next step |
 |---|---|---|
+| East and west do not share the token count | An app can use up to twice its limit | Compare what each region writes inside the Redis entries |
 | VS Code, Claude Code and Codex use the token of an app | It must be renewed by hand every hour, and the logs do not show who used a tool | Build the [sign-in per person](#planned-sign-in-per-person) |
 | MCP servers and agents that need their own login are not supported | Only open or internal ones can be added | Add a vault reference, as for the providers |
 | `read` and `write` are what the app team says | The gateway cannot tell what a tool or an agent does | Check it during the review |
