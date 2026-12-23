@@ -25,7 +25,7 @@ locals {
 resource "konnect_ai_gateway" "main" {
   name            = "ai-gateway-${local.region}"
   display_name    = "AI Gateway ${title(local.region)}"
-  description     = "Practice AI Gateway in front of Gemini, ${local.region}"
+  description     = "Models and MCP servers, ${local.region}"
   deployment_type = "hybrid"
 
   proxy_urls = [{
