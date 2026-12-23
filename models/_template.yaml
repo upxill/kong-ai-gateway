@@ -11,9 +11,12 @@ max_tokens: 2048                      # the most one answer may use, 1 to 4096
 # Apps that may use it. They must be registered in terraform/main.tf, under "callers".
 callers: [kong-api]
 
-# Every version, as "your name for it: the provider's own name". Apps choose:
+# Every version, with your name for it. "model" is the provider's own name. "tokens_per_minute" is what each app
+# may use of this version, questions and answers together, 500 to 100000. Apps choose:
 #   support-chat         the default version, which you can change here without changing any app
 #   support-chat-120b    always this version
 default: 120b
 versions:
-  120b: openai/gpt-oss-120b
+  120b:
+    model: openai/gpt-oss-120b
+    tokens_per_minute: 5000

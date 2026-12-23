@@ -37,6 +37,23 @@ def of_type(name):
 
 
 models = [item.get("model") or item.get("api") or {} for item in of_type("model")]
+
+# With a new policy, the order of an entity's policies is only known after applying. Then accept those that the
+# Terraform code can give it: the token policy, and one of the limits.
+ORDER_UNKNOWN = {"model": "token_limit", "agent": "agent_limit"}
+
+
+def fill_policies(entities, kind):
+    named = [item["values"].get("name") for item in resources if item["type"] == "konnect_ai_gateway_policy"
+             and item["name"] in ("remove_caller_token", ORDER_UNKNOWN[kind])]
+    code = str([item.get("expressions") for item in plan.get("configuration", {}).get("root_module", {}).get("resources", [])
+                if item["type"] == f"konnect_ai_gateway_{kind}"])
+    known = "local.model_policies" in code if kind == "model" else "konnect_ai_gateway_policy.remove_caller_token" in code
+    for entity in entities:
+        if None in (entity.get("policies") or [None]) and known:
+            entity["policies"] = named
+
+
 logins = {}
 login_problems, limit_problems, provider_problems, key_problems = [], [], [], []
 
@@ -102,16 +119,8 @@ token_policies = {
 }
 servers = [item.get("passthrough_listener") or {} for item in of_type("mcp_server")]
 agents = of_type("agent")
-# With a new policy, the order of an agent's policies is only known after applying. Then take those named in the file.
-for item in plan.get("configuration", {}).get("root_module", {}).get("resources", []):
-    if item["type"] == "konnect_ai_gateway_agent":
-        used = {part.split(".")[1].split("[")[0] for part in item["expressions"].get("policies", {}).get("references", [])
-                if part.startswith("konnect_ai_gateway_policy.")}
-        named = [policy["values"].get("name") for policy in resources
-                 if policy["type"] == "konnect_ai_gateway_policy" and policy["name"] in used]
-        for agent in agents:
-            if None in (agent.get("policies") or [None]):
-                agent["policies"] = named
+fill_policies(models, "model")
+fill_policies(agents, "agent")
 groups = {item.get("name") for item in of_type("consumer_group")}
 mcp_problems = []
 token_problems = [
@@ -155,10 +164,23 @@ for agent in agents:
     if ((agent.get("config") or {}).get("logging") or {}).get("payloads"):
         agent_problems.append(f"Agent {name} logs what apps send")
 
+token_limits = set()
+for policy in of_type("policy"):
+    config = json.loads(policy.get("config") or "{}")
+    if (policy.get("type") == "ai-rate-limiting-advanced" and policy.get("enabled") is not False
+            and config.get("strategy") == "redis"
+            and all(rule.get("limits") and any(match.get("type") == "consumer" and match.get("partition_by")
+                                                for match in rule.get("match") or [])
+                    for rule in config.get("policies") or [{}])):
+        token_limits.add(policy.get("name"))
+budget_problems = [f"Model {model.get('name')} has no token limit for each app" for model in models
+                   if not token_limits & set(model.get("policies") or [])]
+
 if not models:
     print("FAIL  The plan leaves no models")
 report(login_problems, "Every model requires an Entra ID login, and all but the default name the apps that may use them")
 report(limit_problems, f"Every model is limited to {MAX_TOKENS} tokens or less per answer")
+report(budget_problems, "Every model limits the tokens a minute of each app, counted for both regions together")
 report(provider_problems, f"Only allowed providers: {', '.join([*ALLOWED_BUILT_IN.values(), *ALLOWED_HOSTS.values()])}")
 report(key_problems, "Every provider has a key, and only as a reference")
 report(token_problems, "Callers' tokens stay inside the gateway")

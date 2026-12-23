@@ -12,10 +12,15 @@ locals {
   # Every name an app can ask for, with the file it comes from and the real model behind it
   model_names = flatten([
     for name, file in local.models : concat(
-      [{ name = name, file = name, real_model = try(file.versions[file.default], ""), settings = file }],
-      [for version, real_model in try(file.versions, {}) : { name = "${name}-${version}", file = name, real_model = try(tostring(real_model), ""), settings = file }]
+      [{ name = name, file = name, version = "${name}-${try(file.default, "")}", real_model = try(file.versions[file.default].model, ""), settings = file }],
+      [for key, version in try(file.versions, {}) : { name = "${name}-${key}", file = name, version = "${name}-${key}", real_model = try(version.model, ""), settings = file }]
     )
   ])
+
+  # Tokens a minute for each app, for each version and for the default model chat
+  token_limits = merge({ chat = 10000 }, [
+    for name, file in local.models : { for key, version in try(file.versions, {}) : "${name}-${key}" => try(tonumber(version.tokens_per_minute), 0) }
+  ]...)
 
   # The providers that teams may choose from. Their keys are set up in main.tf.
   # "confidential" says whether confidential data may be sent to that company.
@@ -57,6 +62,35 @@ resource "konnect_ai_gateway_consumer_group_member" "app" {
   }
 }
 
+# The token limit of each version. Kong checks it before a request, and counts the tokens after the answer, so the
+# last answer can go over it. Both regions count in the same Redis.
+resource "konnect_ai_gateway_policy" "token_limit" {
+  for_each     = { for version, limit in local.token_limits : "${version}-${limit}" => { version = version, limit = limit } }
+  gateway_id   = konnect_ai_gateway.main.id
+  name         = "tokens-${each.key}"
+  display_name = "${each.value.limit} tokens a minute for each app, ${each.value.version}"
+  type         = "ai-rate-limiting-advanced"
+
+  config = jsonencode({
+    # The count belongs to the version. Its default and its own address share it.
+    namespace = "tokens-${each.value.version}"
+    strategy  = "redis"
+    sync_rate = 0 # write every count at once, so that both regions see it
+    redis     = { host = "redis", port = 6379 }
+    policies = [{
+      match  = [{ type = "consumer", partition_by = true }] # each app has its own count
+      limits = [{ limit = each.value.limit, window_size = 60, tokens_count_strategy = "total_tokens" }]
+    }]
+  })
+
+  # Konnect fills in every other setting when it returns this, see main.tf. A new limit is a new policy,
+  # and the models move to it before the old one is deleted.
+  lifecycle {
+    ignore_changes        = [config]
+    create_before_destroy = true
+  }
+}
+
 resource "konnect_ai_gateway_model" "by_name" {
   for_each   = { for name in distinct(local.model_names[*].name) : name => [for item in local.model_names : item if item.name == name][0] }
   gateway_id = konnect_ai_gateway.main.id
@@ -67,7 +101,7 @@ resource "konnect_ai_gateway_model" "by_name" {
     enabled      = true
     capabilities = ["generate"]
     formats      = [{ type = "openai" }]
-    policies     = [konnect_ai_gateway_policy.remove_caller_token.name]
+    policies     = try(local.model_policies[each.value.version], [])
     labels       = { data = try(each.value.settings.data, "unknown") }
 
     access = {
@@ -125,10 +159,14 @@ resource "konnect_ai_gateway_model" "by_name" {
     precondition {
       condition = try(
         length(each.value.settings.versions) > 0 &&
-        alltrue([for version, real_model in each.value.settings.versions : can(regex("^[a-z0-9][a-z0-9-]{0,30}$", version)) && can(regex("^[A-Za-z0-9][A-Za-z0-9._/:-]+$", real_model))]),
+        alltrue([for key, version in each.value.settings.versions : can(regex("^[a-z0-9][a-z0-9-]{0,30}$", key)) && can(regex("^[A-Za-z0-9][A-Za-z0-9._/:-]+$", version.model)) && length(setsubtract(keys(version), ["model", "tokens_per_minute"])) == 0]),
         false
       )
-      error_message = "models/${each.value.file}.yaml: list at least one version, as \"name: the provider's name\". The name may only have small letters, digits and dashes."
+      error_message = "models/${each.value.file}.yaml: list at least one version with its model and tokens_per_minute. Its name may only have small letters, digits and dashes."
+    }
+    precondition {
+      condition     = try(alltrue([for version in each.value.settings.versions : version.tokens_per_minute >= 500 && version.tokens_per_minute <= 100000 && floor(version.tokens_per_minute) == version.tokens_per_minute]), false)
+      error_message = "models/${each.value.file}.yaml: tokens_per_minute of every version must be a whole number from 500 to 100000."
     }
     precondition {
       condition     = try(contains(keys(each.value.settings.versions), tostring(each.value.settings.default)), false)
@@ -154,5 +192,15 @@ resource "konnect_ai_gateway_model" "by_name" {
       condition     = try(length(each.value.settings.callers) > 0 && alltrue([for caller in each.value.settings.callers : contains(keys(local.callers), caller)]), false)
       error_message = "models/${each.value.file}.yaml: callers must name at least one app, and each must be registered in terraform/main.tf."
     }
+  }
+}
+
+locals {
+  # The policies of each version. Konnect returns them sorted by their ID, and any other order would look like a change.
+  model_policies = {
+    for version, limit in local.token_limits : version => [
+      for id in sort([konnect_ai_gateway_policy.remove_caller_token.id, konnect_ai_gateway_policy.token_limit["${version}-${limit}"].id]) :
+      id == konnect_ai_gateway_policy.remove_caller_token.id ? konnect_ai_gateway_policy.remove_caller_token.name : konnect_ai_gateway_policy.token_limit["${version}-${limit}"].name
+    ]
   }
 }
