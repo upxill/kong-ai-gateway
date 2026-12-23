@@ -38,7 +38,7 @@ everything shares one laptop. It is separate from the API gateway project, but s
 
 ## 1. Architecture
 
-![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares requests between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, an MCP server, Microsoft Learn or DeepWiki, or an A2A agent, Hello World or Agent Tools.](docs/architecture.svg)
+![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares requests between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, an MCP server, Microsoft Learn or DeepWiki, or an A2A agent, Lex.NY or Agent Tools.](docs/architecture.svg)
 
 | Component | Role | Production equivalent |
 |---|---|---|
@@ -48,7 +48,7 @@ everything shares one laptop. It is separate from the API gateway project, but s
 | Entra ID | Issues access tokens (OAuth 2.0 client credentials) | Same |
 | Gemini, Groq, NVIDIA | Answer the questions. The caller chooses. | Same |
 | MCP servers | Offer tools to apps. Microsoft Learn and DeepWiki are on the internet. The test server `mcp-everything` runs in Docker and is not in the diagram. | The servers of the app teams |
-| Agents | Work on a whole task by themselves. Hello World and Agent Tools are public agents on the internet. | The agents of the app teams |
+| Agents | Work on a whole task by themselves. Lex.NY and Agent Tools are public agents on the internet. | The agents of the app teams |
 
 ### Entities
 
@@ -59,8 +59,8 @@ Both regions have the same entities, each in its own control plane.
 | Model provider | `gemini`, `groq`, `nvidia` | Where the model runs, and the key for it | Service |
 | Model | `gemini`, `groq`, `nvidia`, one for each version such as `groq-20b`, and `chat` | The models apps choose from, each with its own address | Route |
 | MCP server | `everything`, `microsoft-learn`, `deepwiki` | Tools of app teams, each server with its own address | Route |
-| Agent | `hello`, `agent-tools` | A2A agents of app teams, each with its own address | Route |
-| Policy | `limit-20-per-minute` and others | The limits of the agents, one policy for each number in use | `rate-limiting` plugin |
+| Agent | `ny-law`, `agent-tools` | A2A agents of app teams, each with its own address | Route |
+| Policy | `limit-10-per-minute` | The limits of the agents, one policy for each number in use | `rate-limiting` plugin |
 | Consumer group | `app-kong-api`, `app-reports-app` | One per app. Models and agents allow apps by group. | Consumer group |
 | Consumer group | `nobody` | Has no members. Only this group may use unlisted tools, so nobody can. | Consumer group |
 | Auth strategy | `entra-id` | Validates Entra ID tokens (OpenID Connect) | `openid-connect` plugin |
@@ -109,7 +109,7 @@ tools, but an agent takes a whole task and decides by itself how to do it. The a
 
 | Address | Agent | What it does |
 |---|---|---|
-| `/agents/hello` | Hello World, a public test agent | Always says hello |
+| `/agents/ny-law` | Lex.NY, a public agent for legal research | Answers questions about New York law with links to its sources, and checks citations. Not legal advice. |
 | `/agents/agent-tools` | Agent Tools Research, a public AI analyst | Answers questions about AI tools, at most 20 an hour |
 
 The gateway requires an Entra ID token, allows only the listed apps, limits calls and removes the caller's token. An
@@ -235,7 +235,7 @@ bash test.sh "Say hello"
 | 10 | `python3 test-mcp.py everything` | Only `echo` is listed |
 | 11 | `python3 test-mcp.py everything echo message=hello` | `Echo: hello` |
 | 12 | `python3 test-mcp.py everything get-sum a=2 b=3` | `403`: the server has this tool, but it is not allowed |
-| 13 | `python3 test-agent.py hello "Say hello"` | A greeting, and `State: completed` |
+| 13 | `python3 test-agent.py ny-law "What is the statute of limitations for breach of contract in New York?"` | An answer with sources, and `State: completed` |
 | 14 | **Checks** on a pull request without changes to `terraform/`, `models/`, `mcp/` or `agents/` | No changes, for both regions |
 
 ```bash
@@ -323,8 +323,8 @@ This must print `401`.
 a minute for a longer task.
 
 ```bash
-python3 test-agent.py hello
-python3 test-agent.py hello "Say hello"
+python3 test-agent.py ny-law
+python3 test-agent.py ny-law "What is the statute of limitations for breach of contract in New York?"
 python3 test-agent.py agent-tools "What share of MCP servers actually work?"
 ```
 

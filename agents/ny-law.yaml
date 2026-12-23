@@ -1,0 +1,8 @@
+# Lex.NY, a public agent for New York legal research, by Banksy AI. General information, not legal advice.
+owner: platform-demo@example.com
+description: Lex.NY, New York law research
+url: https://lex.banksyai.com
+data: public
+access: read
+limit_per_minute: 10
+callers: [kong-api]
