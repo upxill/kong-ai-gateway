@@ -44,6 +44,14 @@ services:
     ports:
       - 127.0.0.1:8102:8000  # west only, for testing
 
+  # The official MCP test server. Plays the part of an app team, see mcp/everything.yaml
+  mcp-everything:
+    image: node:24-alpine
+    container_name: mcp-everything
+    command: npx -y @modelcontextprotocol/server-everything@2.5.0 streamableHttp
+    environment:
+      PORT: "3001"
+
   lb:
     image: haproxy:lts
     container_name: ai-lb

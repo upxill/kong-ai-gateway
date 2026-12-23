@@ -1,0 +1,12 @@
+# Searches Microsoft's public documentation. An external server that needs no login.
+owner: platform-demo@example.com
+description: Microsoft Learn documentation
+url: https://learn.microsoft.com/api/mcp
+data: public
+limit_per_minute: 20
+callers: [kong-api]
+tools:
+  - name: microsoft_docs_search
+    access: read
+  - name: microsoft_docs_fetch
+    access: read

@@ -21,23 +21,33 @@ case "${1:-}" in
       echo "Nothing to approve"
       exit 0
     fi
+    grep -q ^PASS proposal/checks || { echo "::error::The plan was not checked"; exit 1; }
     region="$(cat proposal/region)"
     total="$(cat proposal/*.changes | wc -l | tr -d ' ')"
     deletes="$(cat proposal/*.changes | grep -c delete || true)"
-    answer="approve"
+    answer="approve $region"
+    failed="$(grep -c ^FAIL proposal/checks || true)"
     {
       echo "**Nothing has been changed yet.** This plan is for **$region**, made from commit $(cut -c1-7 proposal/commit)."
       echo
       if [ "$deletes" -gt 0 ]; then
-        answer="approve deletes"
+        answer="approve $region deletes"
         echo "> [!WARNING]"
         echo "> This plan deletes or replaces $deletes item(s) in Konnect."
         echo
       fi
       echo "| Comment | What happens |"
       echo "|---|---|"
-      echo "| \`$answer\` | Applies exactly this plan |"
+      [ "$failed" -gt 0 ] || echo "| \`$answer\` | Checks everything again, then applies exactly this plan |"
       echo "| \`reject\` | Closes this without changing anything |"
+      echo
+      echo "### Checks"
+      if [ "$failed" -gt 0 ]; then
+        echo "**This plan cannot be approved,** because $failed check(s) failed."
+      fi
+      echo '```'
+      cat proposal/checks
+      echo '```'
       for file in proposal/*.changes; do
         name="$(basename "$file" .changes)"
         echo
@@ -56,10 +66,12 @@ case "${1:-}" in
       done
       echo
       echo "The complete plan is also in [the run that made it]($RUN_URL/$GITHUB_RUN_ID). It expires after 3 days."
-      echo "<!-- plan:$GITHUB_RUN_ID -->"
+      echo "<!-- plan:$GITHUB_RUN_ID region:$region -->"
     } > proposal/issue.md
+    title="Approve plan for $region: $total change(s)"
+    [ "$failed" -eq 0 ] || title="Plan for $region failed $failed check(s)"
     gh label create "$LABEL" --description "A Konnect plan waiting for a decision" --color B26A00 --force
-    url="$(gh issue create --title "Approve plan for $region: $total change(s)" --label "$LABEL" \
+    url="$(gh issue create --title "$title" --label "$LABEL" \
       --assignee "$GITHUB_ACTOR" --body-file proposal/issue.md)"
     echo "::notice::Waiting for approval: $url"
     echo "**Waiting for approval:** $url" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -69,8 +81,9 @@ case "${1:-}" in
     text="$(printf %s "$COMMENT" | tr -d '\r' | tr '[:upper:]\n' '[:lower:] ' | sed 's/^ *//; s/ *$//')"
     deletes=false
     case "$text" in
-      approve) decision=approve ;;
-      "approve deletes") decision=approve; deletes=true ;;
+      "approve east"|"approve west"|"approve both") decision=approve ;;
+      "approve east deletes"|"approve west deletes"|"approve both deletes") decision=approve; deletes=true ;;
+      approve|"approve deletes") decision=unclear ;;
       reject) decision=reject ;;
       *) echo "Not a decision"; echo "decision=none" >> "$GITHUB_OUTPUT"; exit 0 ;;
     esac
@@ -91,8 +104,14 @@ case "${1:-}" in
       echo "decision=reject" >> "$GITHUB_OUTPUT"
       exit 0
     fi
-    plan="$(gh issue view "$ISSUE" --json body --jq .body | sed -n 's/^<!-- plan:\([0-9][0-9]*\) -->.*$/\1/p' | tail -1)"
-    [ -n "$plan" ] || refuse "This issue has no plan number."
+    marker="$(gh issue view "$ISSUE" --json body --jq .body | grep -oE '^<!-- plan:[0-9]+ region:(east|west|both) -->' | tail -1 || true)"
+    [ -n "$marker" ] || refuse "This plan was made by an older version of the pipeline. Comment \`reject\` and run Deploy to Konnect again."
+    region="${marker##*region:}"
+    region="${region%% *}"
+    [ "$decision" = approve ] || refuse "Please name the region, so it is clear what you approve: \`approve $region\`"
+    [ "$(cut -d' ' -f2 <<< "$text")" = "$region" ] || refuse "This plan is for **$region**, not for $(cut -d' ' -f2 <<< "$text"). Nothing was changed."
+    plan="${marker##*plan:}"
+    plan="${plan%% *}"
     run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$plan" --jq '"\(.path) \(.head_branch) \(.conclusion)"')" ||
       refuse "The run of this plan no longer exists. Run Deploy to Konnect again."
     [ "$run" = ".github/workflows/deploy.yml main success" ] ||
@@ -102,7 +121,7 @@ case "${1:-}" in
       echo "plan=$plan"
       echo "deletes=$deletes"
     } >> "$GITHUB_OUTPUT"
-    gh issue comment "$ISSUE" --body "Approved by @$GITHUB_ACTOR. [Applying it now]($RUN_URL/$GITHUB_RUN_ID)."
+    gh issue comment "$ISSUE" --body "Approved by @$GITHUB_ACTOR. [Checking it again, then applying it]($RUN_URL/$GITHUB_RUN_ID)."
     ;;
   finish)
     if [ "$RESULT" = success ]; then

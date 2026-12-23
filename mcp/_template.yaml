@@ -1,0 +1,20 @@
+# Copy this file to mcp/<name>.yaml and open a pull request.
+# The file name becomes the address: mcp/orders.yaml is served at /mcp/orders
+# Never put a key or password in this file.
+
+owner: orders-team@example.com        # who gets the call when it breaks
+description: Look up and cancel orders
+url: https://orders-mcp.example.com/mcp # must use HTTPS
+data: internal                        # public, internal or confidential
+limit_per_minute: 60                  # tool calls, for each gateway, 1 to 600
+
+# Apps that may use the tools. They must be registered in terraform/main.tf, under "callers".
+callers: [kong-api]
+
+# Only the tools listed here can be used. Anything else the server offers stays blocked.
+tools:
+  - name: get-order
+    access: read
+  - name: cancel-order
+    access: write
+    callers: [kong-api]               # a tool that changes something needs its own list

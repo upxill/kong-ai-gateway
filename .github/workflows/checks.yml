@@ -37,7 +37,7 @@ jobs:
           touch endpoints.east.env endpoints.west.env .env.gateway
           docker compose config --quiet
           docker run --rm -v "$PWD/haproxy.cfg:/haproxy.cfg:ro" haproxy:lts haproxy -c -f /haproxy.cfg
-          shellcheck test.sh ci/deploy.sh
+          shellcheck test.sh ci/*.sh
 
   plan:
     name: Show the plan for ${{ matrix.region }}
