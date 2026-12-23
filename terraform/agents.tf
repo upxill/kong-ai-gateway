@@ -46,9 +46,10 @@ resource "konnect_ai_gateway_agent" "team" {
     logging = { payloads = false } # not what they sent, which may be private
   }
 
+  # Konnect returns policies sorted by their ID. Any other order would look like a change each time.
   policies = [
-    konnect_ai_gateway_policy.remove_caller_token.name,
-    konnect_ai_gateway_policy.agent_limit[tostring(try(each.value.limit_per_minute, 0))].name,
+    for id in sort([konnect_ai_gateway_policy.remove_caller_token.id, konnect_ai_gateway_policy.agent_limit[tostring(try(each.value.limit_per_minute, 0))].id]) :
+    id == konnect_ai_gateway_policy.remove_caller_token.id ? konnect_ai_gateway_policy.remove_caller_token.name : konnect_ai_gateway_policy.agent_limit[tostring(try(each.value.limit_per_minute, 0))].name
   ]
 
   # The apps must be in their groups before an agent asks for the group

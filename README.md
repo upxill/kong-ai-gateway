@@ -873,6 +873,7 @@ answering with the setup they have.
 | `401` | The token is missing, expired or meant for another API, or its app is not a consumer | Get a new token, and check `callers` |
 | `403` from `/mcp/...` | The tool is not listed in that server's file, or the app is not in its `callers` | Change the file in `mcp/`, then deploy |
 | `403` from `/agents/...` | The app is not in `callers` in that agent's file | Add it, then deploy |
+| `403` with `error code: 1010` from `/agents/...` | The website protection of the agent, not the gateway. It refuses programs that do not say who they are. | Send a `User-Agent` header with the name of the app |
 | `429` from `/agents/...` | The limit in the agent's file, or the agent's own limit | Wait, or raise `limit_per_minute` |
 | `502` or `503` from `/mcp/everything` | The test server is not running, or still starting | `docker compose up -d`, then `docker compose logs mcp-everything` |
 | `AADSTS7000215` | Entra ID does not accept the client secret | Create one with `az ad app credential reset --append` |
