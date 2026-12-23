@@ -61,7 +61,7 @@ Both regions have the same entities, each in its own control plane.
 | Model | `gemini`, `groq`, `nvidia`, one for each version such as `groq-20b`, and `chat` | The models apps choose from, each with its own address | Route |
 | MCP server | `everything`, `microsoft-learn`, `deepwiki` | Tools of app teams, each server with its own address | Route |
 | Agent | `ny-law`, `agent-tools` | A2A agents of app teams, each with its own address | Route |
-| Policy | `tokens-groq-20b-2000` and others | The token limit of each model version | `ai-rate-limiting-advanced` plugin |
+| Policy | `tokens-groq-20b-2000-per-minute` and others | The token limit of each model version | `ai-rate-limiting-advanced` plugin |
 | Policy | `limit-10-per-minute` | The limits of the agents, one policy for each number in use | `rate-limiting` plugin |
 | Consumer group | `app-kong-api`, `app-reports-app` | One per app. Models and agents allow apps by group. | Consumer group |
 | Consumer group | `nobody` | Has no members. Only this group may use unlisted tools, so nobody can. | Consumer group |
@@ -104,7 +104,8 @@ separately. When it is used up, the app gets `429` until the minute has passed.
 | `chat` | 10,000, set in `terraform/models.tf` |
 
 - The default address counts with its version: `groq` and `groq-120b` share one count.
-- Both regions write to the same Redis, so an app cannot use its limit twice.
+- Both regions write to the same Redis and count an app by its Entra client ID, so it cannot use its limit twice. Its
+  internal ID in Konnect would not work, because each region gives it another one.
 - The gateway checks before a request and counts after the answer. The last answer can go over the limit, by at most
   `max_tokens` for each request that runs at that moment.
 - If Redis is down, each gateway counts on its own until it is back.
@@ -914,6 +915,7 @@ answering with the setup they have.
 | `403` from `/agents/...` | The app is not in `callers` in that agent's file | Add it, then deploy |
 | `403` with `error code: 1010` from `/agents/...` | The website protection of the agent, not the gateway. It refuses programs that do not say who they are. | Send a `User-Agent` header with the name of the app |
 | `429` from `/agents/...` | The limit in the agent's file, or the agent's own limit | Wait, or raise `limit_per_minute` |
+| `test-tokens.sh` says that west still answers | The regions do not share the count | Check `docker compose exec redis redis-cli ping`, and that the policy counts by `custom_id` |
 | `502` or `503` from `/mcp/everything` | The test server is not running, or still starting | `docker compose up -d`, then `docker compose logs mcp-everything` |
 | `AADSTS7000215` | Entra ID does not accept the client secret | Create one with `az ad app credential reset --append` |
 | `The files or the state changed after this plan was made` | Another change or deployment came in between, or the plan was already applied | Run **Deploy to Konnect** again and review the new plan |
