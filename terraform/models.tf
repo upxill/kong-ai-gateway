@@ -75,20 +75,24 @@ resource "konnect_ai_gateway_model" "by_name" {
       }
     }
 
-    targets = [{
-      name     = try(each.value.model, "")
-      provider = try(local.approved_providers[each.value.provider].name, "")
-      config = {
-        gemini = try(each.value.provider, "") != "gemini" ? null : {
-          max_tokens = try(each.value.max_tokens, 0)
+    # One target per version. Kong does not accept a weight of 0, so those are left out.
+    targets = [
+      for version in try(each.value.versions, []) : {
+        name     = try(version.model, "")
+        provider = try(local.approved_providers[each.value.provider].name, "")
+        weight   = version.share
+        config = {
+          gemini = try(each.value.provider, "") != "gemini" ? null : {
+            max_tokens = try(each.value.max_tokens, 0)
+          }
+          # Groq and NVIDIA use the OpenAI format, at their own address
+          openai = try(each.value.provider, "") == "gemini" ? null : {
+            max_tokens   = try(each.value.max_tokens, 0)
+            upstream_url = try(local.approved_providers[each.value.provider].url, "")
+          }
         }
-        # Groq and NVIDIA use the OpenAI format, at their own address
-        openai = try(each.value.provider, "") == "gemini" ? null : {
-          max_tokens   = try(each.value.max_tokens, 0)
-          upstream_url = try(local.approved_providers[each.value.provider].url, "")
-        }
-      }
-    }]
+      } if try(version.share > 0, false)
+    ]
   }
 
   # The apps must be in their groups before a model asks for the group
@@ -101,7 +105,11 @@ resource "konnect_ai_gateway_model" "by_name" {
       error_message = "models/${each.key}.yaml: the file name may only have small letters, digits and dashes, and not be chat, mcp or v1."
     }
     precondition {
-      condition     = try(length(setsubtract(keys(each.value), ["owner", "description", "provider", "model", "data", "max_tokens", "callers"])) == 0, false)
+      condition = try(
+        length(setsubtract(keys(each.value), ["owner", "description", "provider", "data", "max_tokens", "callers", "versions"])) == 0 &&
+        alltrue([for version in try(each.value.versions, []) : length(setsubtract(keys(version), ["model", "share"])) == 0]),
+        false
+      )
       error_message = "models/${each.key}.yaml: it has a field that is not in models/_template.yaml. Check the spelling."
     }
     precondition {
@@ -113,8 +121,20 @@ resource "konnect_ai_gateway_model" "by_name" {
       error_message = "models/${each.key}.yaml: provider must be one of: ${join(", ", keys(local.approved_providers))}."
     }
     precondition {
-      condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._/:-]+$", each.value.model))
-      error_message = "models/${each.key}.yaml: model must be the provider's name for the model."
+      condition = try(
+        alltrue([for version in each.value.versions : can(regex("^[A-Za-z0-9][A-Za-z0-9._/:-]+$", version.model))]) &&
+        length(distinct(each.value.versions[*].model)) == length(each.value.versions),
+        false
+      )
+      error_message = "models/${each.key}.yaml: versions must list the provider's name of each model, each once."
+    }
+    precondition {
+      condition = try(
+        alltrue([for version in each.value.versions : version.share >= 0 && floor(version.share) == version.share]) &&
+        sum(each.value.versions[*].share) == 100,
+        false
+      )
+      error_message = "models/${each.key}.yaml: every version needs a share, a whole number of percent, and the shares must add up to 100."
     }
     precondition {
       condition     = try(contains(["public", "internal", "confidential"], each.value.data), false)

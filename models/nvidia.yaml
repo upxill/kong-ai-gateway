@@ -1,7 +1,9 @@
 owner: platform-demo@example.com
 description: Nemotron on NVIDIA
 provider: nvidia
-model: nvidia/nemotron-3.5-lightning-30b-a3b
 data: internal
 max_tokens: 4096
 callers: [kong-api]
+versions:
+  - model: nvidia/nemotron-3.5-lightning-30b-a3b
+    share: 100

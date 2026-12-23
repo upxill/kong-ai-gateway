@@ -1,7 +1,9 @@
 owner: platform-demo@example.com
 description: GPT-OSS on Groq
 provider: groq
-model: openai/gpt-oss-120b
 data: internal
 max_tokens: 4096
 callers: [kong-api]
+versions:
+  - model: openai/gpt-oss-120b
+    share: 100
