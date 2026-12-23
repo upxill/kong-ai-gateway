@@ -174,8 +174,24 @@ resource "konnect_ai_gateway_consumer" "caller" {
 }
 
 # The login puts the caller's token back on the request after checking it, even with hide_credentials.
-# This takes it off again, so it never reaches a provider or an MCP server. Kong runs it after the login,
+# These take it off again, so it never reaches a provider, a server or an agent. Kong runs them after the login,
 # and before it adds the provider's own key.
+# The first one is for everything, so that nothing can miss it. The MCP servers name the second one themselves.
+resource "konnect_ai_gateway_policy" "remove_token_everywhere" {
+  gateway_id   = konnect_ai_gateway.main.id
+  name         = "remove-caller-token-everywhere"
+  display_name = "Remove the caller's token, everywhere"
+  type         = "request-transformer"
+  global       = true
+  config       = jsonencode({ remove = { headers = ["Authorization"] } })
+
+  # Konnect fills in every other setting when it returns this, which would look like a change each time.
+  # So edits to config are not applied: rename the policy instead. ci/check_plan.py checks what Konnect really has.
+  lifecycle {
+    ignore_changes = [config]
+  }
+}
+
 resource "konnect_ai_gateway_policy" "remove_caller_token" {
   gateway_id   = konnect_ai_gateway.main.id
   name         = "remove-caller-token"
@@ -183,8 +199,6 @@ resource "konnect_ai_gateway_policy" "remove_caller_token" {
   type         = "request-transformer"
   config       = jsonencode({ remove = { headers = ["Authorization"] } })
 
-  # Konnect fills in every other setting when it returns this, which would look like a change each time.
-  # So edits to config are not applied: rename the policy instead. ci/check_plan.py checks what Konnect really has.
   lifecycle {
     ignore_changes = [config]
   }
@@ -204,7 +218,7 @@ resource "konnect_ai_gateway_model" "chat" {
     enabled      = true
     capabilities = ["generate"]
     formats      = [{ type = "openai" }]
-    policies     = local.model_policies["chat"] # its token limit is in models.tf
+    policies     = [local.token_limit_names["chat"]] # its token limit is in models.tf
 
     access = {
       auth_strategies = [konnect_ai_gateway_auth_strategy.entra.openid_connect.name]
@@ -230,6 +244,9 @@ resource "konnect_ai_gateway_model" "chat" {
       }
     }]
   }
+
+  # First the policy for everything, then the models
+  depends_on = [konnect_ai_gateway_policy.remove_token_everywhere]
 }
 
 # --- Outputs ---

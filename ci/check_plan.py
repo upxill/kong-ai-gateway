@@ -28,8 +28,7 @@ def report(problems, passed):
         print(f"PASS  {passed}")
 
 
-plan = json.load(sys.stdin)
-resources = plan.get("planned_values", {}).get("root_module", {}).get("resources", [])
+resources = json.load(sys.stdin).get("planned_values", {}).get("root_module", {}).get("resources", [])
 
 
 def of_type(name):
@@ -95,29 +94,25 @@ for provider in of_type("model_provider"):
     if any(value and not value.startswith("{vault://") for value in values):
         key_problems.append(f"Provider {details.get('name')} has its key in the plan")
 
-token_policies = {
-    policy.get("name") for policy in of_type("policy")
-    if policy.get("type") == "request-transformer" and policy.get("enabled") is not False
-    and "authorization" in str((json.loads(policy.get("config") or "{}").get("remove") or {}).get("headers")).lower()
-}
+
+
+def removes_token(policy):
+    headers = (json.loads(policy.get("config") or "{}").get("remove") or {}).get("headers")
+    return policy.get("enabled") is not False and not policy.get("condition") and "authorization" in str(headers).lower()
+
+
+# One policy covers everything. An entity with a policy of the same type uses that one instead.
+transformers = {policy.get("name"): policy for policy in of_type("policy") if policy.get("type") == "request-transformer"}
+everywhere = any(policy.get("global") and removes_token(policy) for policy in transformers.values())
 servers = [item.get("passthrough_listener") or {} for item in of_type("mcp_server")]
 agents = of_type("agent")
-# With a new limit, the order of an agent's policies is only known after applying. Then take those named in the code.
-for item in plan.get("configuration", {}).get("root_module", {}).get("resources", []):
-    if item["type"] == "konnect_ai_gateway_agent":
-        used = {part.split(".")[1].split("[")[0] for part in item["expressions"].get("policies", {}).get("references", [])
-                if part.startswith("konnect_ai_gateway_policy.")}
-        named = [policy["values"].get("name") for policy in resources
-                 if policy["type"] == "konnect_ai_gateway_policy" and policy["name"] in used]
-        for agent in agents:
-            if None in (agent.get("policies") or [None]):
-                agent["policies"] = named
 groups = {item.get("name") for item in of_type("consumer_group")}
 mcp_problems = []
-token_problems = [
-    f"{item.get('name')} passes the caller's token on" for item in models + servers + agents
-    if not token_policies & set(item.get("policies") or [])
-]
+token_problems = []
+for item in models + servers + agents:
+    own = [transformers[name] for name in item.get("policies") or [] if name in transformers]
+    if not (all(removes_token(policy) for policy in own) if own else everywhere):
+        token_problems.append(f"{item.get('name')} passes the caller's token on")
 for server in servers:
     name = server.get("name", "of another type, which these rules do not cover")
     access = (server.get("access") or {}).get("consumer") or {}
