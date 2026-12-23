@@ -64,7 +64,7 @@ class Agent:
         root = urlsplit(self.base).path
         path = address.path.rstrip("/")
         self.url = self.base + (path[len(root):] if path.startswith(root) else path)
-        return card, f"{address.scheme}://{address.netloc}"
+        return card, address.geturl()
 
     def call(self, new_name, old_name, params):
         name = new_name if self.version == "1.0" else old_name
@@ -120,8 +120,9 @@ def main():
     if len(options) == 1:
         print(f"{card.get('name')}: {(card.get('description') or '')[:200]}")
         print(f"A2A version: {agent.version}")
-        through = advertised == "{0.scheme}://{0.netloc}".format(urlsplit(base))
-        print(f"Address in the card: {advertised} ({'the gateway' if through else 'NOT the gateway'})")
+        own = [f"{gateway}/agents/{options[0]}" for gateway in GATEWAYS.values()]
+        through = any(advertised == address or advertised.startswith(address + "/") for address in own)
+        print(f"Address in the card: {advertised} ({'through' if through else 'NOT through'} the gateway)")
         for skill in card.get("skills") or []:
             print(f"  {skill.get('id')}: {(skill.get('description') or '')[:100]}")
         return
