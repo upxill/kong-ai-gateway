@@ -28,7 +28,8 @@ def report(problems, passed):
         print(f"PASS  {passed}")
 
 
-resources = json.load(sys.stdin).get("planned_values", {}).get("root_module", {}).get("resources", [])
+plan = json.load(sys.stdin)
+resources = plan.get("planned_values", {}).get("root_module", {}).get("resources", [])
 
 
 def of_type(name):
@@ -101,6 +102,16 @@ token_policies = {
 }
 servers = [item.get("passthrough_listener") or {} for item in of_type("mcp_server")]
 agents = of_type("agent")
+# With a new policy, the order of an agent's policies is only known after applying. Then take those named in the file.
+for item in plan.get("configuration", {}).get("root_module", {}).get("resources", []):
+    if item["type"] == "konnect_ai_gateway_agent":
+        used = {part.split(".")[1].split("[")[0] for part in item["expressions"].get("policies", {}).get("references", [])
+                if part.startswith("konnect_ai_gateway_policy.")}
+        named = [policy["values"].get("name") for policy in resources
+                 if policy["type"] == "konnect_ai_gateway_policy" and policy["name"] in used]
+        for agent in agents:
+            if None in (agent.get("policies") or [None]):
+                agent["policies"] = named
 groups = {item.get("name") for item in of_type("consumer_group")}
 mcp_problems = []
 token_problems = [

@@ -38,7 +38,8 @@ class Agent:
         self.base, self.token, self.version, self.url = base, token, "0.3", base
 
     def request(self, url, body=None):
-        headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
+        headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/json",
+                   "User-Agent": "kong-ai-gateway-test-agent/1.0"}
         if body:
             headers |= {"Content-Type": "application/json", "A2A-Version": self.version}
         request = urllib.request.Request(url, json.dumps(body).encode() if body else None, headers)
