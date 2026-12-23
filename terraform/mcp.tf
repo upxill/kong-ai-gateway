@@ -26,7 +26,7 @@ resource "konnect_ai_gateway_mcp_server" "team" {
     name         = each.key
     display_name = try(each.value.description, each.key)
     enabled      = true
-    policies     = []
+    policies     = [konnect_ai_gateway_policy.remove_caller_token.name]
     labels       = { data = try(each.value.data, "unknown") }
 
     config = {

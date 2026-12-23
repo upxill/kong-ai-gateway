@@ -93,13 +93,12 @@ resource "konnect_ai_gateway_model_provider" "groq" {
     display_name = "Groq"
     config = {
       auth = {
-        basic = {
-          headers = [{
-            name = "Authorization"
-            # Each gateway reads its variable AI_GROQ_AUTH, which holds "Bearer <key>"
-            value = "{vault://${konnect_ai_gateway_vault.environment.env.name}/groq-auth}"
-          }]
-        }
+        # Directly under auth here. Only the gemini type has "basic" in between, and Terraform ignores it silently.
+        headers = [{
+          name = "Authorization"
+          # Each gateway reads its variable AI_GROQ_AUTH, which holds "Bearer <key>"
+          value = "{vault://${konnect_ai_gateway_vault.environment.env.name}/groq-auth}"
+        }]
       }
     }
   }
@@ -113,13 +112,12 @@ resource "konnect_ai_gateway_model_provider" "nvidia" {
     display_name = "NVIDIA"
     config = {
       auth = {
-        basic = {
-          headers = [{
-            name = "Authorization"
-            # Each gateway reads its variable AI_NVIDIA_AUTH, which holds "Bearer <key>"
-            value = "{vault://${konnect_ai_gateway_vault.environment.env.name}/nvidia-auth}"
-          }]
-        }
+        # Directly under auth here. Only the gemini type has "basic" in between, and Terraform ignores it silently.
+        headers = [{
+          name = "Authorization"
+          # Each gateway reads its variable AI_NVIDIA_AUTH, which holds "Bearer <key>"
+          value = "{vault://${konnect_ai_gateway_vault.environment.env.name}/nvidia-auth}"
+        }]
       }
     }
   }
@@ -174,6 +172,17 @@ resource "konnect_ai_gateway_consumer" "caller" {
   type         = "oauth"
 }
 
+# The login puts the caller's token back on the request after checking it, even with hide_credentials.
+# This takes it off again, so it never reaches a provider or an MCP server. Kong runs it after the login,
+# and before it adds the provider's own key.
+resource "konnect_ai_gateway_policy" "remove_caller_token" {
+  gateway_id   = konnect_ai_gateway.main.id
+  name         = "remove-caller-token"
+  display_name = "Remove the caller's token"
+  type         = "request-transformer"
+  config       = jsonencode({ remove = { headers = ["Authorization"] } })
+}
+
 # --- Models: what callers ask for ---
 
 # Each model has its own address and name, and the caller picks one:
@@ -191,7 +200,7 @@ resource "konnect_ai_gateway_model" "chat" {
     enabled      = true
     capabilities = ["generate"]
     formats      = [{ type = "openai" }]
-    policies     = []
+    policies     = [konnect_ai_gateway_policy.remove_caller_token.name]
 
     access = {
       auth_strategies = [konnect_ai_gateway_auth_strategy.entra.openid_connect.name]
@@ -259,7 +268,7 @@ resource "konnect_ai_gateway_model" "by_name" {
     enabled      = true
     capabilities = ["generate"]
     formats      = [{ type = "openai" }]
-    policies     = []
+    policies     = [konnect_ai_gateway_policy.remove_caller_token.name]
 
     access = {
       auth_strategies = [konnect_ai_gateway_auth_strategy.entra.openid_connect.name]
