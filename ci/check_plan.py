@@ -37,23 +37,6 @@ def of_type(name):
 
 
 models = [item.get("model") or item.get("api") or {} for item in of_type("model")]
-
-# With a new policy, the order of an entity's policies is only known after applying. Then accept those that the
-# Terraform code can give it: the token policy, and one of the limits.
-ORDER_UNKNOWN = {"model": "token_limit", "agent": "agent_limit"}
-
-
-def fill_policies(entities, kind):
-    named = [item["values"].get("name") for item in resources if item["type"] == "konnect_ai_gateway_policy"
-             and item["name"] in ("remove_caller_token", ORDER_UNKNOWN[kind])]
-    code = str([item.get("expressions") for item in plan.get("configuration", {}).get("root_module", {}).get("resources", [])
-                if item["type"] == f"konnect_ai_gateway_{kind}"])
-    known = "local.model_policies" in code if kind == "model" else "konnect_ai_gateway_policy.remove_caller_token" in code
-    for entity in entities:
-        if None in (entity.get("policies") or [None]) and known:
-            entity["policies"] = named
-
-
 logins = {}
 login_problems, limit_problems, provider_problems, key_problems = [], [], [], []
 
@@ -119,8 +102,16 @@ token_policies = {
 }
 servers = [item.get("passthrough_listener") or {} for item in of_type("mcp_server")]
 agents = of_type("agent")
-fill_policies(models, "model")
-fill_policies(agents, "agent")
+# With a new limit, the order of an agent's policies is only known after applying. Then take those named in the code.
+for item in plan.get("configuration", {}).get("root_module", {}).get("resources", []):
+    if item["type"] == "konnect_ai_gateway_agent":
+        used = {part.split(".")[1].split("[")[0] for part in item["expressions"].get("policies", {}).get("references", [])
+                if part.startswith("konnect_ai_gateway_policy.")}
+        named = [policy["values"].get("name") for policy in resources
+                 if policy["type"] == "konnect_ai_gateway_policy" and policy["name"] in used]
+        for agent in agents:
+            if None in (agent.get("policies") or [None]):
+                agent["policies"] = named
 groups = {item.get("name") for item in of_type("consumer_group")}
 mcp_problems = []
 token_problems = [
