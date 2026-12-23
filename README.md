@@ -26,7 +26,7 @@ project, but shares its Entra ID app.
 
 ## 1. Architecture
 
-![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares questions between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, or an MCP server: the test server in Docker, Microsoft Learn or DeepWiki.](docs/architecture.svg)
+![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares questions between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, or an MCP server, Microsoft Learn or DeepWiki.](docs/architecture.svg)
 
 | Component | Role | Production equivalent |
 |---|---|---|
@@ -35,7 +35,7 @@ project, but shares its Entra ID app.
 | `ai-lb` (HAProxy) | Health checks, round robin, failover | Azure Front Door |
 | Entra ID | Issues access tokens (OAuth 2.0 client credentials) | Same |
 | Gemini, Groq, NVIDIA | Answer the questions. The caller chooses. | Same |
-| MCP servers | Offer tools to apps. `mcp-everything` runs in Docker, Microsoft Learn and DeepWiki on the internet. | The servers of the app teams |
+| MCP servers | Offer tools to apps. Microsoft Learn and DeepWiki are on the internet. The test server `mcp-everything` runs in Docker and is not in the diagram. | The servers of the app teams |
 
 ### Entities
 
