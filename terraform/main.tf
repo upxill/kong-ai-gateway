@@ -132,7 +132,8 @@ locals {
 
   # Entra apps that may call: name = application (client) ID
   callers = {
-    kong-api = "f23750c7-ecd1-4ab7-b9cd-18b340dd67eb"
+    kong-api    = "f23750c7-ecd1-4ab7-b9cd-18b340dd67eb"
+    reports-app = "6763401a-61a3-4ab9-8157-e03daa93a9a4" # in no file on purpose, see test-access.sh
   }
 }
 
