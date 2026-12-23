@@ -94,6 +94,9 @@ text. The state is in Git, so no key may pass through Terraform.
 
 ## 4. Build
 
+This creates everything from nothing. If the gateways already exist in Konnect, see
+[Working from a fresh copy](#working-from-a-fresh-copy) instead.
+
 **Prerequisites:** Docker Desktop, Terraform 1.7 or later, a Konnect account and token, and a Gemini API key.
 
 ```bash
@@ -228,13 +231,31 @@ The plan should show no changes, because nothing in Konnect depends on the folde
 new name already exists, `mv` puts this one inside it, so check first. Move the whole folder: `certs/`,
 `.env.gateway` and the `endpoints` files are not in Git, except the public certificate.
 
+### Working from a fresh copy
+
+Git holds the setup and its state, but not the secrets. After cloning the repository:
+
+1. Copy `certs/data-plane.key` and `.env.gateway` from the original folder. Do not send them by chat or email.
+2. Prepare Terraform and write the Konnect addresses:
+
+   ```bash
+   terraform -chdir=terraform init
+   for region in east west; do
+     TF_WORKSPACE=$region terraform -chdir=terraform output -raw endpoints > endpoints.$region.env
+   done
+   ```
+
+3. Run `docker compose up -d`.
+
+Do not run `terraform workspace new`. Both workspaces come with the state.
+
 ### Applying changes
 
 Changes to `terraform/` go through GitHub. The only secret it needs is `KONNECT_TOKEN`.
 
 1. Make the change on a branch and open a pull request.
 2. **Checks** validates the files, looks for leaked keys, and shows the plan of each region on the run's summary page.
-3. Review the plan and merge.
+3. Review the plan. Merge only when all three checks have passed: one for the files, and one plan per region.
 4. Start **Actions > Deploy to Konnect > Run workflow** and choose a region:
 
    | Region | What happens |
@@ -244,6 +265,16 @@ Changes to `terraform/` go through GitHub. The only secret it needs is `KONNECT_
    | `both` | Changes both in one run. West starts only if east succeeded. |
 
 5. Run `git pull` before the next change, to get the new state.
+
+The same from the terminal:
+
+```bash
+gh workflow run deploy.yml -f region=east      # or west, or both
+gh run watch
+git pull
+```
+
+If a check or deployment fails, `gh run view --log-failed | tail -40` shows the error.
 
 Until west is deployed too, the regions differ, and the load balancer can send a caller to either one.
 Pull requests show what is still waiting for each region.
@@ -284,6 +315,8 @@ answering with the setup they have.
 | `503` without a region, HTML page "No server is available" | No gateway is ready. After a start they need about 30 seconds. | Wait, then `docker compose ps` and `docker compose logs east` |
 | `no configuration file provided` | The command ran outside the project folder | Run it in the folder that holds `compose.yaml` |
 | `Choose a region first` | No Terraform workspace is selected | `export TF_WORKSPACE=east`, or `west` |
+| `Error asking for state migration action` on GitHub | A `backend "local"` block in `terraform/main.tf`. With a region selected, a fresh checkout then asks a question that nobody can answer. | Leave the block out. The state is found without it. |
+| `Backend initialization required` | The backend settings changed since the last `init` | `rm -rf terraform/.terraform`, then `terraform -chdir=terraform init`. This does not touch the state. |
 | Terraform plans to add everything again | It cannot find the region's file in `terraform/terraform.tfstate.d/` | Do not apply. Restore the state file first. |
 | `401` | The token is missing, expired or meant for another API, or its app is not a consumer | Get a new token, and check `callers` |
 | `AADSTS7000215` | Entra ID does not accept the client secret | Create one with `az ad app credential reset --append` |
