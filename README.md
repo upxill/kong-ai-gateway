@@ -59,7 +59,7 @@ Each model has its own address, and the caller chooses one:
 |---|---|---|---|
 | `/gemini/v1/chat/completions` | `gemini` | `gemini-4-hydrogen` | Google Gemini |
 | `/groq/v1/chat/completions` | `groq` | `openai/gpt-oss-120b` | Groq, through its OpenAI-compatible API |
-| `/nvidia/v1/chat/completions` | `nvidia` | `deepseek-ai/deepseek-v4-flash-0731` | NVIDIA, through its OpenAI-compatible API |
+| `/nvidia/v1/chat/completions` | `nvidia` | `nvidia/nemotron-3.5-lightning-30b-a3b` | NVIDIA, through its OpenAI-compatible API |
 | `/v1/chat/completions` | `chat` | `gemini-4-hydrogen` | Google Gemini. The default, kept for existing callers. |
 
 The address and the `model` field must belong together: `groq` at `/gemini/v1` is refused. Apps never see the
@@ -423,6 +423,7 @@ answering with the setup they have.
 | `Saved plan is stale` | The plan was already applied, or the state changed since | Run `plan` again |
 | `Required plugins are not installed` on GitHub | The lock file has no fingerprint of the provider for Linux | See the command below |
 | `400`, `401` or `403` with an error from a provider | That provider's key is missing, wrong or restricted. The Groq and NVIDIA values must start with `Bearer `. | Check `.env.gateway`, then recreate the gateways |
+| `410`, "reached its end of life" | The provider has retired the model | Pick another from the provider's model list, test it, and change `real_model` in `terraform/main.tf`. Callers change nothing. |
 | `429` | The provider's limit is used up | Wait, or use a paid tier |
 | Answer cut short, `finish_reason: length` | It reached `max_tokens`, which includes thinking | Raise `max_tokens` in `terraform/main.tf` |
 | Connection refused, `ECONNREFUSED` | The load balancer is not running, or Postman runs in a browser without its desktop agent | `docker compose up -d`, or use the Postman app |
@@ -460,7 +461,7 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | No automatic switch between providers | When one is busy, its callers get an error | Add the other provider as a second target of `chat`, tried only if the first fails |
 | No token limit per app | One caller can use the whole budget | Limit tokens, with a counter shared by both regions |
 | No prompt checks | Any text is sent to the chosen provider | Add a prompt guard and personal data removal |
-| NVIDIA marks its hosted DeepSeek model as deprecated | It can stop answering | Choose another model from its catalog and change `real_model` under `nvidia` |
+| Providers retire models, and nothing here warns about it | `410` until the model is changed | Check the provider's model list now and then, or run `test.sh` for each model on a schedule |
 | No scope or role check | Any registered caller can use every model | Define app roles and set `roles_required` |
 | Plain HTTP on `localhost` | Tokens travel unencrypted. Acceptable on one machine only. | Add TLS to the load balancer |
 | The pipeline does not test the live gateway | It checks the setup, not the answers | Run `test.sh` after a deployment, or host the gateways where GitHub can reach them |

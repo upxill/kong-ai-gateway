@@ -62,7 +62,7 @@
 <path d="M905 397H1018" fill="none" stroke="#1f5fbf" stroke-width="2" marker-end="url(#t)"/>
 <rect x="1020" y="485" width="190" height="84" rx="10" fill="#fdf3e3" stroke="#b26a00" stroke-width="1.5"/>
 <text x="1115" y="520" font-size="16" fill="#16243a" font-weight="600" text-anchor="middle">NVIDIA</text>
-<text x="1115" y="543" font-size="13" fill="#55657d" font-weight="400" text-anchor="middle">deepseek-v4-flash-0731</text>
+<text x="1115" y="543" font-size="13" fill="#55657d" font-weight="400" text-anchor="middle">nemotron-3.5-lightning-30b</text>
 <text x="1115" y="475" font-size="12" fill="#1f5fbf" font-weight="600" text-anchor="middle">/nvidia/v1</text>
 <path d="M905 527H1018" fill="none" stroke="#1f5fbf" stroke-width="2" marker-end="url(#t)"/>
 </svg>
