@@ -4,6 +4,6 @@ provider: gemini
 data: internal
 max_tokens: 4096
 callers: [kong-api]
+default: v4
 versions:
-  - model: gemini-4-hydrogen
-    share: 100
+  v4: gemini-4-hydrogen
