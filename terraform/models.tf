@@ -85,9 +85,6 @@ resource "konnect_ai_gateway_policy" "token_limit" {
     }]
   })
 
-  # Created second, which keeps the order in local.model_policies
-  depends_on = [konnect_ai_gateway_policy.remove_caller_token]
-
   # Konnect fills in every other setting when it returns this, see main.tf. A new limit is a new policy,
   # and the models move to it before the old one is deleted.
   lifecycle {
@@ -106,7 +103,7 @@ resource "konnect_ai_gateway_model" "by_name" {
     enabled      = true
     capabilities = ["generate"]
     formats      = [{ type = "openai" }]
-    policies     = try(local.model_policies[each.value.version], [])
+    policies     = compact([try(local.token_limit_names[each.value.version], "")])
     labels       = { data = try(each.value.settings.data, "unknown") }
 
     access = {
@@ -140,8 +137,8 @@ resource "konnect_ai_gateway_model" "by_name" {
     }]
   }
 
-  # The apps must be in their groups before a model asks for the group
-  depends_on = [konnect_ai_gateway_consumer_group_member.app]
+  # The apps must be in their groups before a model asks for the group, and the policy for everything comes first
+  depends_on = [konnect_ai_gateway_consumer_group_member.app, konnect_ai_gateway_policy.remove_token_everywhere]
 
   # The rules for the files. A broken rule stops the plan with its message.
   lifecycle {
@@ -201,10 +198,10 @@ resource "konnect_ai_gateway_model" "by_name" {
 }
 
 locals {
-  # The policies of each version. For models, Konnect returns them in this order, and any other would look like a
-  # change each time. Agents are different, see agents.tf.
-  model_policies = {
+  # The token limit of each version. Give a model or an agent one policy only: Konnect does not keep the order of
+  # several, which looks like a change after every deployment.
+  token_limit_names = {
     for version, limit in local.token_limits :
-    version => [konnect_ai_gateway_policy.remove_caller_token.name, konnect_ai_gateway_policy.token_limit["${version}-${limit}-per-minute"].name]
+    version => konnect_ai_gateway_policy.token_limit["${version}-${limit}-per-minute"].name
   }
 }

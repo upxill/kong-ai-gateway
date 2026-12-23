@@ -46,14 +46,10 @@ resource "konnect_ai_gateway_agent" "team" {
     logging = { payloads = false } # not what they sent, which may be private
   }
 
-  # Konnect returns policies sorted by their ID. Any other order would look like a change each time.
-  policies = [
-    for id in sort([konnect_ai_gateway_policy.remove_caller_token.id, konnect_ai_gateway_policy.agent_limit[tostring(try(each.value.limit_per_minute, 0))].id]) :
-    id == konnect_ai_gateway_policy.remove_caller_token.id ? konnect_ai_gateway_policy.remove_caller_token.name : konnect_ai_gateway_policy.agent_limit[tostring(try(each.value.limit_per_minute, 0))].name
-  ]
+  policies = [konnect_ai_gateway_policy.agent_limit[tostring(try(each.value.limit_per_minute, 0))].name]
 
-  # The apps must be in their groups before an agent asks for the group
-  depends_on = [konnect_ai_gateway_consumer_group_member.app]
+  # The apps must be in their groups before an agent asks for the group, and the policy for everything comes first
+  depends_on = [konnect_ai_gateway_consumer_group_member.app, konnect_ai_gateway_policy.remove_token_everywhere]
 
   # The rules for the files. A broken rule stops the plan with its message.
   lifecycle {

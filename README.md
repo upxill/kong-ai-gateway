@@ -67,7 +67,7 @@ Both regions have the same entities, each in its own control plane.
 | Consumer group | `nobody` | Has no members. Only this group may use unlisted tools, so nobody can. | Consumer group |
 | Auth strategy | `entra-id` | Validates Entra ID tokens (OpenID Connect) | `openid-connect` plugin |
 | Consumer | `kong-api`, `reports-app` | An Entra app that may call. `custom_id` is its client ID | Consumer |
-| Policy | `remove-caller-token` | Takes the caller's token off the request before it leaves the gateway | `request-transformer` plugin |
+| Policy | `remove-caller-token-everywhere` | Takes the caller's token off every request before it leaves the gateway. The MCP servers name `remove-caller-token`, which does the same. | `request-transformer` plugin |
 | Vault | `environment` | Lets the gateways read secrets from their own `AI_` variables | None |
 | Data plane certificate | `local-data-plane` | Lets the gateway connect to Konnect | Same |
 
@@ -167,6 +167,7 @@ For an agent, it checks that the app may use the agent, instead of a tool.
 | `terraform/agents.tf` | Turns the files in `agents/` into agents with their limits, and holds the rules for them | Yes |
 | `agents/` | One file per agent. `_template.yaml` is the form for app teams. | Yes |
 | `test-tokens.sh` | Uses up a token limit, and checks that both regions refuse it | Yes |
+| `test-token-removal.sh` | Checks that a server never sees the caller's token | Yes |
 | `test-access.sh` | Checks that an app without access is kept out | Yes |
 | `test-agent.py` | Shows the card of an agent and sends it a task through the gateway | Yes |
 | `.mcp.json`, `.codex/config.toml` | The MCP servers for VS Code, Claude Code and Codex. No secrets. | Yes |
@@ -262,7 +263,8 @@ bash test.sh "Say hello"
 | 12 | `python3 test-mcp.py everything get-sum a=2 b=3` | `403`: the server has this tool, but it is not allowed |
 | 13 | `python3 test-agent.py ny-law "What is the statute of limitations for breach of contract in New York?"` | An answer with sources, and `State: completed` |
 | 14 | `bash test-tokens.sh` | `PASS` on every line: after using up `groq-20b` in east, west refuses it too |
-| 15 | **Checks** on a pull request without changes to `terraform/`, `models/`, `mcp/` or `agents/` | No changes, for both regions |
+| 15 | `bash test-token-removal.sh` | `PASS`: no request reached the MCP test server with a token |
+| 16 | **Checks** on a pull request without changes to `terraform/`, `models/`, `mcp/` or `agents/` | No changes, for both regions |
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/v1/chat/completions \
@@ -923,7 +925,7 @@ answering with the setup they have.
 | `Required plugins are not installed` on GitHub | The lock file has no fingerprint of the provider for Linux | See the command below |
 | `400`, `401` or `403` with an error from a provider | That provider's key is missing, wrong or restricted. The Groq and NVIDIA values must start with `Bearer `. | Check `.env.gateway`, then recreate the gateways |
 | `403` from a model | The app is not in `callers` in that model's file | Add it, then deploy |
-| `401`, `Invalid issuer` from NVIDIA | NVIDIA received the caller's Entra ID token instead of its own key | The provider needs its key under `auth.headers`, and the model needs the policy `remove-caller-token` |
+| `401`, `Invalid issuer` from NVIDIA | NVIDIA received the caller's Entra ID token instead of its own key | The provider needs its key under `auth.headers`, and the policy `remove-caller-token-everywhere` must be on |
 | `410`, "reached its end of life" | The provider has retired the model | Pick another from the provider's model list, test it, and change it under `versions` in the file in `models/`. Callers of the default version change nothing. |
 | `429`, `rate limit exceeded` with the provider in the message | The app used up its `tokens_per_minute` | Wait a minute, or raise it in the model's file |
 | `429` with another message | The provider's own limit is used up | Wait, or use a paid tier |
@@ -958,6 +960,7 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | Token limits per minute, not per day | Protects a model from one busy app, and nobody is locked out for long | Does not cap the cost of a day |
 | One count for both regions | The load balancer sends an app to both, so with separate counts it could use twice its limit | Both regions depend on one Redis |
 | A limit for each version | Versions differ in price and speed | An app that uses two versions has two limits |
+| One policy for everything removes the callers' tokens, and each model or agent has one policy of its own | Nothing can be published without the token rule. Konnect does not keep the order of several policies, which Terraform reports as a change every time. | A further rule for one model must also become a policy for everything, or replace its limit |
 | `max_tokens` of 4096 | Caps the cost of one answer | Long answers can be cut short |
 
 | Gap | Effect | Next step |
