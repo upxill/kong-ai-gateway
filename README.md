@@ -1,12 +1,12 @@
-# Kong AI Gateway: models and MCP servers, active-active
+# Kong AI Gateway: models, MCP servers and agents, active-active
 
 Reference implementation of Kong AI Gateway 2.x. Konnect hosts the control planes, one per
 region. Two self-managed gateways, east and west, run in Docker behind an HAProxy load balancer. Apps send a
 token from Microsoft Entra ID, and choose a model and version by its address, such as `/groq/v1` or `/groq-20b/v1`.
-The gateway finds the real model behind it, and holds the providers' keys. The MCP servers of app teams are
-published through the same gateways, at `/mcp/<name>`.
+The gateway finds the real model behind it, and holds the providers' keys. The MCP servers and
+agents of app teams are published through the same gateways, at `/mcp/<name>` and `/agents/<name>`.
 
-App teams ask for a model or an MCP server with one YAML file. Nobody needs to write Terraform for that.
+App teams ask for a model, an MCP server or an agent with one YAML file. Nobody needs to write Terraform for that.
 
 Terraform manages everything in Konnect, through GitHub Actions. Docker Compose runs the gateways.
 
@@ -27,16 +27,18 @@ everything shares one laptop. It is separate from the API gateway project, but s
 [add a model](#add-a-model) ·
 [add or change a version](#add-or-change-a-model-version) ·
 [add an MCP server](#add-an-mcp-server) ·
+[add an agent](#add-an-agent) ·
 [let another app in](#let-another-app-in) ·
 [deploy](#applying-changes) ·
 [test MCP](#test-an-mcp-server) ·
+[test an agent](#test-an-agent) ·
 [use MCP in VS Code, Claude Code and Codex](#use-the-mcp-servers-in-vs-code-claude-code-and-codex)
 
 ---
 
 ## 1. Architecture
 
-![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares requests between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, or an MCP server, Microsoft Learn or DeepWiki.](docs/architecture.svg)
+![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares requests between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, an MCP server, Microsoft Learn or DeepWiki, or an A2A agent, Hello World or Agent Tools.](docs/architecture.svg)
 
 | Component | Role | Production equivalent |
 |---|---|---|
@@ -46,6 +48,7 @@ everything shares one laptop. It is separate from the API gateway project, but s
 | Entra ID | Issues access tokens (OAuth 2.0 client credentials) | Same |
 | Gemini, Groq, NVIDIA | Answer the questions. The caller chooses. | Same |
 | MCP servers | Offer tools to apps. Microsoft Learn and DeepWiki are on the internet. The test server `mcp-everything` runs in Docker and is not in the diagram. | The servers of the app teams |
+| Agents | Work on a whole task by themselves. Hello World and Agent Tools are public agents on the internet. | The agents of the app teams |
 
 ### Entities
 
@@ -56,7 +59,9 @@ Both regions have the same entities, each in its own control plane.
 | Model provider | `gemini`, `groq`, `nvidia` | Where the model runs, and the key for it | Service |
 | Model | `gemini`, `groq`, `nvidia`, one for each version such as `groq-20b`, and `chat` | The models apps choose from, each with its own address | Route |
 | MCP server | `everything`, `microsoft-learn`, `deepwiki` | Tools of app teams, each server with its own address | Route |
-| Consumer group | `app-kong-api` | One per app. Models allow apps by group. | Consumer group |
+| Agent | `hello`, `agent-tools` | A2A agents of app teams, each with its own address | Route |
+| Policy | `limit-20-per-minute` and others | The limits of the agents, one policy for each number in use | `rate-limiting` plugin |
+| Consumer group | `app-kong-api` | One per app. Models and agents allow apps by group. | Consumer group |
 | Consumer group | `nobody` | Has no members. Only this group may use unlisted tools, so nobody can. | Consumer group |
 | Auth strategy | `entra-id` | Validates Entra ID tokens (OpenID Connect) | `openid-connect` plugin |
 | Consumer | `kong-api` | An Entra app that may call. `custom_id` is its client ID | Consumer |
@@ -97,6 +102,19 @@ passes requests on to it.
 The gateway requires an Entra ID token, allows only the listed tools and callers, limits tool calls, and logs
 who used which tool, but not what they sent. It removes the caller's token before passing a request on.
 
+### Agents
+
+Each file in `agents/` publishes one A2A agent at `/agents/<file name>`. A model answers and an MCP server offers
+tools, but an agent takes a whole task and decides by itself how to do it. The app team runs the agent.
+
+| Address | Agent | What it does |
+|---|---|---|
+| `/agents/hello` | Hello World, a public test agent | Always says hello |
+| `/agents/agent-tools` | Agent Tools Research, a public AI analyst | Answers questions about AI tools, at most 20 an hour |
+
+The gateway requires an Entra ID token, allows only the listed apps, limits calls and removes the caller's token. An
+app can use the whole agent or nothing: the gateway cannot allow single skills, or see what the agent does itself.
+
 ## 2. Request lifecycle
 
 1. The app gets an access token from Entra ID with its client ID and secret.
@@ -111,6 +129,7 @@ who used which tool, but not what they sent. It removes the caller's token befor
 
 For an MCP server, steps 1 to 4 are the same. The gateway then removes the token, checks that the app may use the
 tool, counts the call against the limit, and passes it to the server. A blocked tool gets `403` and never reaches it.
+For an agent, it checks that the app may use the agent, instead of a tool.
 
 ## 3. Files
 
@@ -121,6 +140,9 @@ tool, counts the call against the limit, and passes it to the server. A blocked 
 | `models/` | One file per model. `_template.yaml` is the form for app teams. | Yes |
 | `terraform/mcp.tf` | Turns the files in `mcp/` into MCP servers, and holds the rules for them | Yes |
 | `mcp/` | One file per MCP server. `_template.yaml` is the form for app teams. | Yes |
+| `terraform/agents.tf` | Turns the files in `agents/` into agents with their limits, and holds the rules for them | Yes |
+| `agents/` | One file per agent. `_template.yaml` is the form for app teams. | Yes |
+| `test-agent.py` | Shows the card of an agent and sends it a task through the gateway | Yes |
 | `.mcp.json`, `.codex/config.toml` | The MCP servers for VS Code, Claude Code and Codex. No secrets. | Yes |
 | `test-mcp.py` | Lists and uses the tools of an MCP server through the gateway | Yes |
 | `terraform/terraform.tfstate.d/` | Terraform's record of what it created, one file per region. No secrets. | Yes |
@@ -212,7 +234,8 @@ bash test.sh "Say hello"
 | 10 | `python3 test-mcp.py everything` | Only `echo` is listed |
 | 11 | `python3 test-mcp.py everything echo message=hello` | `Echo: hello` |
 | 12 | `python3 test-mcp.py everything get-sum a=2 b=3` | `403`: the server has this tool, but it is not allowed |
-| 13 | **Checks** on a pull request without changes to `terraform/`, `models/` or `mcp/` | No changes, for both regions |
+| 13 | `python3 test-agent.py hello "Say hello"` | A greeting, and `State: completed` |
+| 14 | **Checks** on a pull request without changes to `terraform/`, `models/`, `mcp/` or `agents/` | No changes, for both regions |
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/v1/chat/completions \
@@ -293,6 +316,25 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8000/mcp/deepw
 
 This must print `401`.
 
+### Test an agent
+
+`test-agent.py` reads the agent's card to find out which A2A version it speaks, and sends it a task. It waits up to
+a minute for a longer task.
+
+```bash
+python3 test-agent.py hello
+python3 test-agent.py hello "Say hello"
+python3 test-agent.py agent-tools "What share of MCP servers actually work?"
+```
+
+| Command | Expected |
+|---|---|
+| Only the agent's name | Its card, with the skills it offers |
+| A name and a task | Its answer, and `State: completed` |
+
+Add `east` or `west` at the end to test one region. The card should show the address of the gateway. If it shows the
+agent's own address, apps that follow the card would go around the gateway, so give them the address `/agents/<name>`.
+
 ### Use the MCP servers in VS Code, Claude Code and Codex
 
 The settings are in this folder and hold no secrets. Each tool reads the token from the variable `KONG_TOKEN`.
@@ -371,6 +413,7 @@ access token as its API key. Such clients send the key as `Authorization: Bearer
 | Add a model | See [Add a model](#add-a-model) |
 | Add a provider | Put its key in `.env.gateway` and recreate the gateways. Then add it to `terraform/main.tf`, to `approved_providers` in `terraform/models.tf`, and to `ci/check_plan.py`. |
 | Add an MCP server | See [Add an MCP server](#add-an-mcp-server) |
+| Add an agent | See [Add an agent](#add-an-agent) |
 | Replace a provider key | Write a new `.env.gateway` (build step 2), then `docker compose up -d --no-deps --force-recreate east`, test, and repeat for `west` |
 | Let another app call | See [Let another app in](#let-another-app-in) |
 | Replace a client secret | In Entra ID. The gateway needs no change. |
@@ -515,7 +558,7 @@ This example adds `support-chat`:
 | `default` is one of the versions in the file | Apps that name no version always get an answer |
 | `max_tokens` is from 1 to 4096 | Caps the cost of one answer |
 | `callers` names registered apps | Only those apps can use the model |
-| The name is not `chat`, `mcp` or `v1` | Those addresses are taken |
+| The name is not `chat`, `mcp`, `agents` or `v1` | Those addresses are taken |
 | Unknown fields are refused | A spelling mistake cannot weaken a rule |
 
 To remove a model, delete its file and approve with `approve east deletes`.
@@ -625,6 +668,85 @@ This example adds `orders`:
 
 To remove a server, delete its file and approve with `approve east deletes`.
 
+### Add an agent
+
+Ask the app team for:
+
+| Question | Field |
+|---|---|
+| What should the agent be called? | The file name, which becomes `/agents/<name>` |
+| Who is contacted when it breaks? | `owner` |
+| What does it do? | `description` |
+| Where does it run? The card must be at `/.well-known/agent-card.json` below this address. | `url` |
+| How sensitive is the data it gets? | `data` |
+| Does it only answer, or can it change, send or buy something? | `access` |
+| How many calls a minute does each app need? | `limit_per_minute` |
+| Which apps may use it? A new app also needs its Entra client ID in `callers` in `terraform/main.tf`. | `callers` |
+| Does the agent need its own key or login? | Not supported yet. Never put a key in the file. |
+
+Also ask, because the gateway cannot see it:
+
+| Question | Why |
+|---|---|
+| When does it ask a person before acting? | It limits the damage of a mistake |
+| Does it use our models and MCP servers through this gateway? | Otherwise these rules do not apply to it |
+| What does it keep, and for how long? | The task may hold internal data |
+
+This example adds `travel`:
+
+1. Copy the form on a new branch:
+
+   ```bash
+   git checkout main
+   git pull
+   git checkout -b add-travel
+   cp agents/_template.yaml agents/travel.yaml
+   ```
+
+2. Fill it in:
+
+   ```yaml
+   owner: travel-team@example.com
+   description: Books business trips
+   url: https://travel-agent.example.com
+   data: internal
+   access: write
+   limit_per_minute: 30
+   callers: [kong-api]
+   ```
+
+3. Open a pull request. **Checks** refuses a file that breaks a rule, with the file name and the reason:
+
+   ```bash
+   git add agents/travel.yaml
+   git commit -m "Add travel"
+   git push -u origin add-travel
+   gh pr create --fill
+   gh pr checks --watch
+   ```
+
+4. The platform team reviews it. Look closest at agents with `access: write`.
+5. Merge it, deploy east as in [Applying changes](#applying-changes), and test it:
+
+   ```bash
+   python3 test-agent.py travel east
+   ```
+
+6. Deploy west, then send the team their address, `/agents/travel`.
+
+| Rule | Why |
+|---|---|
+| `owner` is an email address | Someone to call when it breaks |
+| `url` uses HTTPS and a host name | Requests cannot be read on the way |
+| `access` is `read` or `write` | The reviewer sees which agents can act |
+| `callers` names registered apps | Only those apps can use the agent |
+| `limit_per_minute` is from 1 to 600 | One app cannot overload the agent. Each gateway counts separately. |
+| Unknown fields are refused | A spelling mistake cannot weaken a rule |
+
+Apps can reach everything below `url`, not only the agent, so it should be a host that only runs the agent.
+Changing a limit replaces its policy, so the plan can delete the old one and need `approve east deletes`. To remove
+an agent, delete its file and approve the same way.
+
 ### Let another app in
 
 1. Register the app in Entra ID, and add its name and application (client) ID to `callers` in `terraform/main.tf`:
@@ -636,7 +758,7 @@ To remove a server, delete its file and approve with `approve east deletes`.
    }
    ```
 
-2. Add its name to `callers` in the files of the models and MCP servers it needs.
+2. Add its name to `callers` in the files of the models, MCP servers and agents it needs.
 3. Open a pull request and deploy.
 
 A registered app can use the default model `chat` straight away, and nothing else until a file names it.
@@ -645,7 +767,7 @@ To remove an app, take its name out of all files and out of `callers`, and appro
 
 ### Applying changes
 
-Changes to `terraform/`, `models/` and `mcp/` go through GitHub. The only secret it needs is `KONNECT_TOKEN`.
+Changes to `terraform/`, `models/`, `mcp/` and `agents/` go through GitHub. The only secret it needs is `KONNECT_TOKEN`.
 
 1. Make the change on a branch and open a pull request.
 2. **Checks** validates the files, looks for leaked keys, and shows the plan of each region on the run's summary page.
@@ -699,7 +821,8 @@ be approved. Pull requests run the same checks, except the last one:
 | Models call only allowed providers, over HTTPS | Sending questions to an unknown company |
 | Every MCP server needs a login, blocks unlisted tools, and has a limit and a log | A tool that anyone can use, or use without a trace |
 | Every provider has a key, and only as a reference to the vault | A model that cannot answer, or a key in the state or in an issue |
-| Every model and MCP server removes the caller's token | Another company receiving a token for this gateway |
+| Every agent needs a login, names its apps, uses HTTPS and has a limit | An agent that anyone can use, or use without end |
+| Every model, MCP server and agent removes the caller's token | Another company receiving a token for this gateway |
 | East already has this version, for a plan for west | A change that was never tried |
 
 To allow a new provider or a higher limit, change the rules in `ci/check_plan.py` in the same pull request.
@@ -728,7 +851,7 @@ unset TF_WORKSPACE
 ```
 
 Each saved plan works once. To replace something the models and MCP servers use, such as the login, first run
-both commands with `-target=konnect_ai_gateway_model.chat -target=konnect_ai_gateway_model.by_name -target=konnect_ai_gateway_mcp_server.team`
+both commands with `-target=konnect_ai_gateway_model.chat -target=konnect_ai_gateway_model.by_name -target=konnect_ai_gateway_mcp_server.team -target=konnect_ai_gateway_agent.team`
 added to the plan, then run them again without it.
 
 The certificate is valid for 365 days. To replace it, run build step 1, deploy `both` with the comment `approve both deletes`,
@@ -749,6 +872,8 @@ answering with the setup they have.
 | `404` | The address does not exist, or the `model` field does not belong to it | Use a pair from [Models](#models) |
 | `401` | The token is missing, expired or meant for another API, or its app is not a consumer | Get a new token, and check `callers` |
 | `403` from `/mcp/...` | The tool is not listed in that server's file, or the app is not in its `callers` | Change the file in `mcp/`, then deploy |
+| `403` from `/agents/...` | The app is not in `callers` in that agent's file | Add it, then deploy |
+| `429` from `/agents/...` | The limit in the agent's file, or the agent's own limit | Wait, or raise `limit_per_minute` |
 | `502` or `503` from `/mcp/everything` | The test server is not running, or still starting | `docker compose up -d`, then `docker compose logs mcp-everything` |
 | `AADSTS7000215` | Entra ID does not accept the client secret | Create one with `az ad app credential reset --append` |
 | `The files or the state changed after this plan was made` | Another change or deployment came in between, or the plan was already applied | Run **Deploy to Konnect** again and review the new plan |
@@ -777,7 +902,7 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | AI Gateway 2.x, not AI plugins on the API gateway | Providers and models are separate entities, and the API gateway is unaffected | decK does not manage it in Konnect |
 | Terraform for Konnect | Changes are reviewed as a plan, and removed items are deleted | Its state must be protected and kept current |
 | One address per model, chosen by the caller | Each app decides on quality, speed and cost | The caller must handle a busy provider |
-| One file per model and per MCP server | App teams fill in a form and need no Terraform | A new field needs a change in `models.tf` or `mcp.tf` |
+| One file per model, MCP server and agent | App teams fill in a form and need no Terraform | A new field needs a change in `models.tf`, `mcp.tf` or `agents.tf` |
 | MCP requests are passed through | The app team keeps control of its server and tools | The gateway supports only servers that use Streamable HTTP |
 | Approval in an issue | GitHub's own approval step needs a public repository or an Enterprise plan | Anyone who can write to the repository can approve, including the author |
 | Docker Compose for the gateways | Keeps the provider keys out of the Terraform state | Two tools to run |
@@ -791,8 +916,8 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | Gap | Effect | Next step |
 |---|---|---|
 | VS Code, Claude Code and Codex use the token of an app | It must be renewed by hand every hour, and the logs do not show who used a tool | Let each user sign in with Entra ID |
-| MCP servers that need their own login are not supported | Only open or internal servers can be added | Add a vault reference, as for the providers |
-| `read` and `write` are what the app team says | The gateway cannot tell what a tool does | Check it during the review |
+| MCP servers and agents that need their own login are not supported | Only open or internal ones can be added | Add a vault reference, as for the providers |
+| `read` and `write` are what the app team says | The gateway cannot tell what a tool or an agent does | Check it during the review |
 | No automatic switch between providers | When one is busy, its callers get an error | Add the other provider as a second target of `chat`, tried only if the first fails |
 | No token budget per app | `max_tokens` limits one answer, but one app can still use the whole budget | Limit tokens, with a counter shared by both regions |
 | No prompt checks | Any text is sent to the chosen provider | Add a prompt guard and personal data removal |

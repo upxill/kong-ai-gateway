@@ -1,0 +1,8 @@
+# A public test agent that always says hello. Runs on the internet and needs no login.
+owner: platform-demo@example.com
+description: Hello World agent
+url: https://hello.a2aregistry.org
+data: public
+access: read
+limit_per_minute: 20
+callers: [kong-api]

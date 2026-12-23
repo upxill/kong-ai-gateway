@@ -1,0 +1,14 @@
+# Copy this file to agents/<name>.yaml and open a pull request.
+# The file name becomes the address: agents/travel.yaml is served at /agents/travel
+# Never put a key or password in this file.
+
+owner: travel-team@example.com        # who gets the call when it breaks
+description: Books business trips
+# The address that has /.well-known/agent-card.json below it. Apps can reach everything below this address.
+url: https://travel-agent.example.com
+data: internal                        # what apps may send: public, internal or confidential
+access: write                         # read: it only answers. write: it can change, send or buy something
+limit_per_minute: 30                  # calls, for each app and each gateway, 1 to 600
+
+# Apps that may use the agent. They must be registered in terraform/main.tf, under "callers".
+callers: [kong-api]

@@ -100,10 +100,11 @@ token_policies = {
     and "authorization" in str((json.loads(policy.get("config") or "{}").get("remove") or {}).get("headers")).lower()
 }
 servers = [item.get("passthrough_listener") or {} for item in of_type("mcp_server")]
+agents = of_type("agent")
 groups = {item.get("name") for item in of_type("consumer_group")}
 mcp_problems = []
 token_problems = [
-    f"{item.get('name')} passes the caller's token on" for item in models + servers
+    f"{item.get('name')} passes the caller's token on" for item in models + servers + agents
     if not token_policies & set(item.get("policies") or [])
 ]
 for server in servers:
@@ -123,6 +124,26 @@ for server in servers:
     if not logging.get("audits") or logging.get("payloads"):
         mcp_problems.append(f"MCP server {name} must log who uses a tool, but not what they send")
 
+limits = {policy.get("name") for policy in of_type("policy")
+          if policy.get("type") == "rate-limiting" and policy.get("enabled") is not False
+          and json.loads(policy.get("config") or "{}").get("minute")}
+agent_problems = []
+for agent in agents:
+    name = agent.get("name")
+    access = agent.get("access") or {}
+    used = access.get("auth_strategies") or []
+    if not used or any(login not in logins for login in used):
+        agent_problems.append(f"Agent {name} needs no Entra ID login")
+    allowed = (access.get("acls") or {}).get("allow") or []
+    if not allowed or not set(allowed) <= app_groups:
+        agent_problems.append(f"Agent {name} does not say which apps may use it")
+    if not str((agent.get("config") or {}).get("url")).startswith("https://"):
+        agent_problems.append(f"Agent {name} is not reached over HTTPS")
+    if not limits & set(agent.get("policies") or []):
+        agent_problems.append(f"Agent {name} has no limit")
+    if ((agent.get("config") or {}).get("logging") or {}).get("payloads"):
+        agent_problems.append(f"Agent {name} logs what apps send")
+
 if not models:
     print("FAIL  The plan leaves no models")
 report(login_problems, "Every model requires an Entra ID login, and all but the default name the apps that may use them")
@@ -132,3 +153,5 @@ report(key_problems, "Every provider has a key, and only as a reference")
 report(token_problems, "Callers' tokens stay inside the gateway")
 if servers:
     report(mcp_problems, f"All {len(servers)} MCP servers need a login, block unlisted tools, and have a limit and a log")
+if agents:
+    report(agent_problems, f"All {len(agents)} agents need a login, name the apps that may use them, use HTTPS and have a limit")

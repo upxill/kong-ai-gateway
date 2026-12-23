@@ -107,8 +107,8 @@ resource "konnect_ai_gateway_model" "by_name" {
   # The rules for the files. A broken rule stops the plan with its message.
   lifecycle {
     precondition {
-      condition     = can(regex("^[a-z][a-z0-9-]{1,40}$", each.value.file)) && !contains(["chat", "mcp", "v1"], each.value.file)
-      error_message = "models/${each.value.file}.yaml: the file name may only have small letters, digits and dashes, and not be chat, mcp or v1."
+      condition     = can(regex("^[a-z][a-z0-9-]{1,40}$", each.value.file)) && !contains(["chat", "mcp", "agents", "v1"], each.value.file)
+      error_message = "models/${each.value.file}.yaml: the file name may only have small letters, digits and dashes, and not be chat, mcp, agents or v1."
     }
     precondition {
       condition     = try(length(setsubtract(keys(each.value.settings), ["owner", "description", "provider", "data", "max_tokens", "callers", "default", "versions"])) == 0, false)
