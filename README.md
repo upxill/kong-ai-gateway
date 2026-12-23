@@ -1,4 +1,4 @@
-# Kong AI Gateway: active-active in front of Gemini, Groq and NVIDIA
+# Kong AI Gateway: models and MCP servers, active-active
 
 Reference implementation of Kong AI Gateway 2.x. Konnect hosts the control planes, one per
 region. Two self-managed gateways, east and west, run in Docker behind an HAProxy load balancer. Apps send a
@@ -9,8 +9,7 @@ published through the same gateways, at `/mcp/<name>`.
 Terraform manages everything in Konnect, through GitHub Actions. Docker Compose runs the gateways.
 
 **Scope:** local proof of concept on macOS. It demonstrates behaviour, not production availability:
-everything shares one laptop. It is separate from the API gateway
-project, but shares its Entra ID app.
+everything shares one laptop. It is separate from the API gateway project, but shares its Entra ID app.
 
 **Contents:**
 [1 Architecture](#1-architecture) ·
@@ -26,7 +25,7 @@ project, but shares its Entra ID app.
 
 ## 1. Architecture
 
-![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares questions between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, or an MCP server, Microsoft Learn or DeepWiki.](docs/architecture.svg)
+![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares requests between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, or an MCP server, Microsoft Learn or DeepWiki.](docs/architecture.svg)
 
 | Component | Role | Production equivalent |
 |---|---|---|
@@ -98,7 +97,7 @@ who used which tool, but not what they sent. It removes the caller's token befor
 
 | Path | Purpose | In Git |
 |---|---|---|
-| `terraform/main.tf` | Everything that exists in Konnect | Yes |
+| `terraform/main.tf` | The gateway, providers and their key references, login, apps and the default model | Yes |
 | `terraform/models.tf` | Turns the files in `models/` into models, lists the approved providers, and holds the rules | Yes |
 | `models/` | One file per model. `_template.yaml` is the form for app teams. | Yes |
 | `terraform/mcp.tf` | Turns the files in `mcp/` into MCP servers, and holds the rules for them | Yes |
@@ -182,7 +181,7 @@ bash test.sh "Say hello"
 
 | # | Test | Expected |
 |---|---|---|
-| 1 | `docker compose ps` | `ai-east`, `ai-west` and `ai-lb` running |
+| 1 | `docker compose ps` | `ai-east`, `ai-west`, `ai-lb` and `mcp-everything` running |
 | 2 | `test.sh` twice | `200`, from a different region each time |
 | 3 | `docker compose stop east`, then `test.sh` | `200` from west |
 | 4 | `docker compose start east`, wait 20 seconds, then `test.sh` twice | East answers again |
@@ -347,7 +346,7 @@ access token as its API key. Such clients send the key as `Authorization: Bearer
 
 | Task | How |
 |---|---|
-| Change the setup | Edit `terraform/main.tf`, deploy east, test it, then deploy west. No restart is needed. |
+| Change the login, apps or default model | Edit `terraform/main.tf`, deploy east, test it, then deploy west. No restart is needed. |
 | Change the real model behind an address | Edit `model` in its file in `models/`, or `targets` for `chat` in `terraform/main.tf`, then deploy |
 | Add a model | See [Onboarding a model](#onboarding-a-model) |
 | Add a provider | Put its key in `.env.gateway` and recreate the gateways. Then add it to `terraform/main.tf`, to `approved_providers` in `terraform/models.tf`, and to `ci/check_plan.py`. |
@@ -359,6 +358,7 @@ access token as its API key. Such clients send the key as `Authorization: Bearer
 | Stop everything | `docker compose down`. Konnect keeps the setup. |
 | Upgrade the gateways | Change the image version in `compose.yaml`, then `docker compose up -d west`, test, and repeat for `east` |
 | Read the logs | `docker compose logs east` |
+| Delete everything in Konnect and rebuild it | See [Rebuilding from nothing](#rebuilding-from-nothing) |
 | Move or rename this folder | See below |
 
 ### Moving or renaming this folder
@@ -393,6 +393,40 @@ Git holds the setup and its state, but not the secrets. After cloning the reposi
 3. Run `docker compose up -d`.
 
 Do not run `terraform workspace new`. Both workspaces come with the state.
+
+### Rebuilding from nothing
+
+This deletes both gateways in Konnect, with their usage data, and creates them again from the files. Nothing
+answers in between. The provider keys, the certificate and the Entra apps are not touched. Merge or close open
+pull requests and approval issues first.
+
+1. Delete both regions, and record it in Git:
+
+   ```bash
+   git checkout main
+   git pull
+   docker compose down
+   read -s "KONNECT_TOKEN?Konnect token: "; export KONNECT_TOKEN; echo
+   terraform -chdir=terraform init
+   TF_WORKSPACE=east terraform -chdir=terraform destroy
+   TF_WORKSPACE=west terraform -chdir=terraform destroy
+   git add terraform/terraform.tfstate.d
+   git commit -m "Destroy both regions"
+   git push
+   ```
+
+2. Deploy `both` through GitHub, as in [Applying changes](#applying-changes).
+3. The new gateways have new Konnect addresses, so write them again and start the containers:
+
+   ```bash
+   git pull
+   for region in east west; do
+     TF_WORKSPACE=$region terraform -chdir=terraform output -raw endpoints > endpoints.$region.env
+   done
+   docker compose up -d --force-recreate
+   ```
+
+Never delete the state files themselves. An empty state after `destroy` is correct.
 
 ### Onboarding a model
 
@@ -545,8 +579,9 @@ terraform -chdir=terraform apply saved.tfplan
 unset TF_WORKSPACE
 ```
 
-Each saved plan works once. To replace something the model uses, such as the login, first run both
-commands with `-target=konnect_ai_gateway_model.chat -target=konnect_ai_gateway_model.by_name` added to the plan, then run them again without it.
+Each saved plan works once. To replace something the models and MCP servers use, such as the login, first run
+both commands with `-target=konnect_ai_gateway_model.chat -target=konnect_ai_gateway_model.by_name -target=konnect_ai_gateway_mcp_server.team`
+added to the plan, then run them again without it.
 
 The certificate is valid for 365 days. To replace it, run build step 1, deploy `both` with the comment `approve both deletes`,
 then `docker compose up -d --force-recreate`. The gateways disconnect from Konnect in between, but keep
@@ -576,7 +611,7 @@ answering with the setup they have.
 | `401`, `Invalid issuer` from NVIDIA | NVIDIA received the caller's Entra ID token instead of its own key | The provider needs its key under `auth.headers`, and the model needs the policy `remove-caller-token` |
 | `410`, "reached its end of life" | The provider has retired the model | Pick another from the provider's model list, test it, and change `model` in its file in `models/`. Callers change nothing. |
 | `429` | The provider's limit is used up | Wait, or use a paid tier |
-| Answer cut short, `finish_reason: length` | It reached `max_tokens`, which includes thinking | Raise `max_tokens` in `terraform/main.tf` |
+| Answer cut short, `finish_reason: length` | It reached `max_tokens`, which includes thinking | Raise `max_tokens` in the model's file in `models/`, or in `terraform/main.tf` for `chat` |
 | Connection refused, `ECONNREFUSED` | The load balancer is not running, or Postman runs in a browser without its desktop agent | `docker compose up -d`, or use the Postman app |
 
 After changing the provider version, record its fingerprints for this Mac and for GitHub, and commit the
@@ -611,9 +646,8 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | MCP servers that need their own login are not supported | Only open or internal servers can be added | Add a vault reference, as for the providers |
 | `read` and `write` are what the app team says | The gateway cannot tell what a tool does | Check it during the review |
 | No automatic switch between providers | When one is busy, its callers get an error | Add the other provider as a second target of `chat`, tried only if the first fails |
-| No token limit per app | One caller can use the whole budget | Limit tokens, with a counter shared by both regions |
+| No token budget per app | `max_tokens` limits one answer, but one app can still use the whole budget | Limit tokens, with a counter shared by both regions |
 | No prompt checks | Any text is sent to the chosen provider | Add a prompt guard and personal data removal |
 | Providers retire models, and nothing here warns about it | `410` until the model is changed | Check the provider's model list now and then, or run `test.sh` for each model on a schedule |
-| No budget per app | `max_tokens` limits one answer, not the total of a day | Limit tokens per app |
 | Plain HTTP on `localhost` | Tokens travel unencrypted. Acceptable on one machine only. | Add TLS to the load balancer |
 | The pipeline does not test the live gateway | It checks the setup, not the answers | Run `test.sh` after a deployment, or host the gateways where GitHub can reach them |
