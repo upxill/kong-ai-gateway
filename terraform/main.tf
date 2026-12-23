@@ -237,7 +237,7 @@ locals {
       }
     }
     nvidia = {
-      real_model = "deepseek-ai/deepseek-v4-flash-0731"
+      real_model = "nvidia/nemotron-3.5-lightning-30b-a3b"
       provider   = konnect_ai_gateway_model_provider.nvidia.openai.name
       config = {
         openai = {
