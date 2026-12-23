@@ -269,10 +269,19 @@ answering with the setup they have.
 | `401` | The token is missing, expired or meant for another API, or its app is not a consumer | Get a new token, and check `callers` |
 | `AADSTS7000215` | Entra ID does not accept the client secret | Create one with `az ad app credential reset --append` |
 | `Saved plan is stale` | The plan was already applied, or the state changed since | Run `plan` again |
+| `Required plugins are not installed` on GitHub | The lock file has no fingerprint of the provider for Linux | See the command below |
 | `400` or `403` from Google | The Gemini key is missing, wrong or restricted | Check `.env.gateway`, then recreate the gateways |
 | `429` | The provider's limit is used up | Wait, or use a paid tier |
 | Answer cut short, `finish_reason: length` | It reached `max_tokens`, which includes thinking | Raise `max_tokens` in `terraform/main.tf` |
 | Connection refused, `ECONNREFUSED` | The load balancer is not running, or Postman runs in a browser without its desktop agent | `docker compose up -d`, or use the Postman app |
+
+After changing the provider version, record its fingerprints for this Mac and for GitHub, and commit the
+lock file:
+
+```bash
+terraform -chdir=terraform init -upgrade
+terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux_amd64
+```
 
 ## 8. Design decisions and known gaps
 
