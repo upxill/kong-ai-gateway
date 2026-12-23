@@ -1,10 +1,18 @@
 name: Deploy to Konnect
+run-name: Deploy ${{ inputs.region }}
 
 # Started by hand: Actions > Deploy to Konnect > Run workflow
+# Deploy east, test it, then deploy west. Or choose both.
 # Applies terraform/ to Konnect, then commits the new state to main.
 on:
   workflow_dispatch:
     inputs:
+      region:
+        description: Region to deploy
+        type: choice
+        options: [east, west, both]
+        required: true
+        default: east
       allow_deletes:
         description: Allow this deployment to delete or replace things in Konnect
         type: boolean
@@ -24,10 +32,12 @@ env:
 
 jobs:
   deploy:
-    name: Apply
+    name: Apply to ${{ inputs.region }}
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      REGION: ${{ inputs.region }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -54,5 +64,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: terraform-state
-          path: terraform/terraform.tfstate
+          path: terraform/terraform.tfstate.d
           retention-days: 7

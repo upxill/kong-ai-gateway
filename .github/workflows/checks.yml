@@ -34,13 +34,17 @@ jobs:
 
       - name: Docker Compose, load balancer and script
         run: |
-          touch endpoints.env .env.gateway
+          touch endpoints.east.env endpoints.west.env .env.gateway
           docker compose config --quiet
           docker run --rm -v "$PWD/haproxy.cfg:/haproxy.cfg:ro" haproxy:lts haproxy -c -f /haproxy.cfg
           shellcheck test.sh ci/deploy.sh
 
   plan:
-    name: Show the plan
+    name: Show the plan for ${{ matrix.region }}
+    strategy:
+      fail-fast: false
+      matrix:
+        region: [east, west]
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -53,4 +57,5 @@ jobs:
       - name: Plan
         env:
           KONNECT_TOKEN: ${{ secrets.KONNECT_TOKEN }}
+          REGION: ${{ matrix.region }}
         run: bash ci/deploy.sh plan

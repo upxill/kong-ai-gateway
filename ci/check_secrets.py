@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-STATE = Path("terraform/terraform.tfstate")
+STATES = sorted(Path("terraform").glob("**/*.tfstate"))
 FORBIDDEN_FILES = re.compile(r"(^|/)\.env(\.|$)|\.(key|pem|p12|pfx|tfplan)$|\.postman_environment\.json$")
 SECRETS = {
     "private key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
@@ -38,10 +38,10 @@ for name in filter(None, files):
         problems.append(f"{name} must not be in Git")
     text = Path(name).read_text(errors="ignore") if Path(name).is_file() else ""
     problems += [f"{name} contains a {kind}" for kind, pattern in SECRETS.items() if pattern.search(text)]
-if STATE.exists():
-    for resource in json.loads(STATE.read_text()).get("resources", []):
+for state in STATES:
+    for resource in json.loads(state.read_text()).get("resources", []):
         for instance in resource["instances"]:
-            problems += [f"{STATE}: {resource['type']}.{resource['name']}{path} holds a secret"
+            problems += [f"{state}: {resource['type']}.{resource['name']}{path} holds a secret"
                          for path in secret_fields(instance["attributes"])]
 for problem in problems:
     print(f"::error::{problem}")

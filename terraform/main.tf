@@ -1,4 +1,5 @@
-# The AI Gateway in Konnect
+# The AI Gateway in Konnect, once per region
+# Each region is a Terraform workspace, east or west, with its own state and control plane.
 # State is kept in Git, so nothing secret may be managed here. See README.
 terraform {
   required_version = ">= 1.7"
@@ -20,11 +21,14 @@ provider "konnect" {
   server_url = "https://us.api.konghq.com"
 }
 
-# Shared by the east and west gateways
+locals {
+  region = terraform.workspace
+}
+
 resource "konnect_ai_gateway" "main" {
-  name            = "ai-gateway"
-  display_name    = "AI Gateway"
-  description     = "Practice AI Gateway in front of Gemini"
+  name            = "ai-gateway-${local.region}"
+  display_name    = "AI Gateway ${title(local.region)}"
+  description     = "Practice AI Gateway in front of Gemini, ${local.region}"
   deployment_type = "hybrid"
 
   proxy_urls = [{
@@ -32,9 +36,16 @@ resource "konnect_ai_gateway" "main" {
     port     = 8000
     protocol = "http"
   }]
+
+  lifecycle {
+    precondition {
+      condition     = contains(["east", "west"], local.region)
+      error_message = "Choose a region first: export TF_WORKSPACE=east, or west."
+    }
+  }
 }
 
-# Lets both gateways connect to Konnect. This is the public part. The private key stays local.
+# Lets the gateway connect to Konnect. This is the public part. The private key stays local.
 resource "konnect_ai_gateway_data_plane_certificate" "main" {
   gateway_id = konnect_ai_gateway.main.id
   title      = "local-data-plane"
@@ -167,7 +178,7 @@ resource "konnect_ai_gateway_model" "chat" {
 
 # --- Outputs ---
 
-# Save as endpoints.env, which Docker Compose passes to both gateways
+# Save as endpoints.<region>.env, which Docker Compose passes to that region's gateway
 output "endpoints" {
   value = <<-EOT
     KONG_CLUSTER_CONTROL_PLANE=${local.control_plane}:443
