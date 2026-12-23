@@ -44,7 +44,7 @@ Both regions have the same entities, each in its own control plane.
 |---|---|---|---|
 | Model provider | `gemini`, `groq`, `nvidia` | Where the model runs, and the key for it | Service |
 | Model | `gemini`, `groq`, `nvidia`, `chat` | The models apps choose from, each with its own address | Route |
-| MCP server | `everything`, `microsoft-learn` | Tools of app teams, each server with its own address | Route |
+| MCP server | `everything`, `microsoft-learn`, `deepwiki` | Tools of app teams, each server with its own address | Route |
 | Consumer group | `nobody` | Has no members. Only this group may use unlisted tools, so nobody can. | Consumer group |
 | Auth strategy | `entra-id` | Validates Entra ID tokens (OpenID Connect) | `openid-connect` plugin |
 | Consumer | `kong-api` | An Entra app that may call. `custom_id` is its client ID | Consumer |
@@ -75,9 +75,10 @@ passes requests on to it.
 |---|---|---|
 | `/mcp/everything` | The official MCP test server, in the container `mcp-everything` | `echo` |
 | `/mcp/microsoft-learn` | Microsoft Learn, on the internet | `microsoft_docs_search`, `microsoft_docs_fetch` |
+| `/mcp/deepwiki` | DeepWiki, documentation for public GitHub projects, on the internet | `read_wiki_structure`, `read_wiki_contents` |
 
 The gateway requires an Entra ID token, allows only the listed tools and callers, limits tool calls, and logs
-who used which tool, but not what they sent.
+who used which tool, but not what they sent. It removes the caller's token before passing a request on.
 
 ## 2. Request lifecycle
 
@@ -297,6 +298,22 @@ Git holds the setup and its state, but not the secrets. After cloning the reposi
 Do not run `terraform workspace new`. Both workspaces come with the state.
 
 ### Onboarding an MCP server
+
+Ask the app team for:
+
+| Question | Field |
+|---|---|
+| What should the server be called? | The file name, which becomes `/mcp/<name>` |
+| Who is contacted when it breaks? | `owner` |
+| What does it do? | `description` |
+| Where does it run? It must support Streamable HTTP and be reachable from the gateways. | `url` |
+| How sensitive is its data? | `data` |
+| Which tools are needed, and does each one read or change something? | `tools` |
+| Which apps may use them? A new app also needs its Entra client ID in `callers` in `terraform/main.tf`. | `callers` |
+| How many calls a minute are needed? | `limit_per_minute` |
+| Does the server need its own key or login? | Not supported yet. Never put a key in the file. |
+
+Then:
 
 1. The app team copies `mcp/_template.yaml` to `mcp/<name>.yaml`, fills it in and opens a pull request.
 2. **Checks** refuses a file that breaks a rule, with the file name and the reason.
