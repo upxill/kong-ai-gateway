@@ -56,9 +56,36 @@ make_plans() {
     list="$(changes delete)"
     if [ -n "$list" ]; then
       echo "::warning::In $region, this deletes or replaces: ${list//$'\n'/, }"
-      echo "**Warning:** in $region, this deletes or replaces something. Approving it needs the comment \`approve deletes\`." >> "$SUMMARY"
+      echo "**Warning:** in $region, this deletes or replaces something. Approving it needs the comment \`approve $region deletes\`." >> "$SUMMARY"
     fi
   done
+}
+
+# check_plans FILE: check the saved plan of every region. The rules are in check_plan.py
+check_plans() {
+  : > "$1"
+  for region in $REGIONS; do
+    export TF_WORKSPACE="$region"
+    [ "$REGIONS" = "$region" ] || echo "$region:" >> "$1"
+    tf show -json "$region.tfplan" | python3 ci/check_plan.py >> "$1"
+  done
+}
+
+# West only gets what east already has, so that a change is tried in one region first
+check_east_first() {
+  [ "$REGIONS" = west ] || return 0
+  code=0
+  TF_WORKSPACE=east tf plan -detailed-exitcode > /dev/null || code=$?
+  case "$code" in
+    0) echo "PASS  East already has this version" >> "$1" ;;
+    2) echo "FAIL  East does not have this version yet. Deploy and test east first" >> "$1" ;;
+    *) echo "FAIL  East could not be compared" >> "$1" ;;
+  esac
+}
+
+show_checks() {
+  cat "$1"
+  { echo "### Checks"; echo '```'; cat "$1"; echo '```'; } >> "$SUMMARY"
 }
 
 # Stop if a new plan does anything that was not in the approved one
@@ -68,10 +95,12 @@ only_approved() {
 }
 
 apply_region() {
-  if grep -q delete "proposal/$TF_WORKSPACE.changes"; then
-    # Same changes in a safe order: move the models to their new login or provider, then delete the old one
-    make_plan -target=konnect_ai_gateway_model.chat -target=konnect_ai_gateway_model.by_name
-    [ -z "$(changes delete)" ] || fail "A model in $TF_WORKSPACE itself would be replaced. Apply this one by hand."
+  if grep -qE 'delete.*(auth_strategy|model_provider|vault|consumer_group)\.' "proposal/$TF_WORKSPACE.changes"; then
+    # Same changes in a safe order: move the models and MCP servers to the new login or provider,
+    # then delete the old one
+    make_plan -target=konnect_ai_gateway_model.chat -target=konnect_ai_gateway_model.by_name \
+      -target=konnect_ai_gateway_mcp_server.team
+    [ -z "$(changes delete)" ] || fail "In $TF_WORKSPACE, a model or MCP server would be deleted together with its login or provider. Make these two separate changes."
     only_approved
     tf apply "$TF_WORKSPACE.tfplan"
     make_plan
@@ -89,6 +118,10 @@ case "${1:-}" in
     choose_regions "${REGION:-}"
     prepare
     make_plans
+    checks="$(mktemp)"
+    check_plans "$checks"
+    show_checks "$checks"
+    ! grep -q ^FAIL "$checks" || fail "The plan breaks a rule. See the checks above."
     ;;
   propose)
     choose_regions "${REGION:-}"
@@ -104,6 +137,9 @@ case "${1:-}" in
       tf show -no-color "$region.tfplan" > "proposal/$region.txt"
       changes > "proposal/$region.changes"
     done
+    check_plans proposal/checks
+    check_east_first proposal/checks
+    show_checks proposal/checks
     if [ -s proposal/east.changes ] || [ -s proposal/west.changes ]; then
       echo "Nothing has been changed yet"
     else
@@ -113,12 +149,18 @@ case "${1:-}" in
   apply)
     choose_regions "$(cat proposal/region)"
     # The plan is only valid for the files and state it was made from
-    git diff --quiet "$(cat proposal/commit)" HEAD -- terraform certs ||
+    git diff --quiet "$(cat proposal/commit)" HEAD -- terraform certs mcp ||
       fail "The files or the state changed after this plan was made. Run Deploy to Konnect again and review the new plan."
     if [ "${ALLOW_DELETES:-false}" != true ] && grep -hq delete proposal/*.changes; then
-      fail "Stopped, and nothing was changed. This plan deletes or replaces something. To accept that, comment: approve deletes"
+      fail "Stopped, and nothing was changed. This plan deletes or replaces something. To accept that, comment: approve $(cat proposal/region) deletes"
     fi
     prepare
+    # Check again: the rules, or east, may have changed since the plan was made
+    cp proposal/*.tfplan terraform/
+    check_plans proposal/checks
+    check_east_first proposal/checks
+    show_checks proposal/checks
+    ! grep -q ^FAIL proposal/checks || fail "Refused, and nothing was changed. $(grep -h ^FAIL proposal/checks | sed 's/^FAIL  //' | paste -sd ';' - | sed 's/;/; /g')."
     # One after the other, so a failure in the first region never reaches the second
     for region in $REGIONS; do
       export TF_WORKSPACE="$region"

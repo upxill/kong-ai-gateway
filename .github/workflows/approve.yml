@@ -2,9 +2,10 @@ name: Approve and apply
 run-name: Decision by ${{ github.actor }} in issue ${{ github.event.issue.number }}
 
 # Started by a comment in an issue that "Deploy to Konnect" opened:
-#   approve            apply exactly the plan in that issue, then commit the new state to main
-#   approve deletes    the same, for a plan that deletes or replaces something
-#   reject             close the issue and change nothing
+#   approve east            check and apply exactly the plan in that issue, then commit the new state
+#                           to main. The region must be the one in the issue: east, west or both
+#   approve east deletes    the same, for a plan that deletes or replaces something
+#   reject                  close the issue and change nothing
 on:
   issue_comment:
     types: [created]

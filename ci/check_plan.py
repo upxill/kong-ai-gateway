@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Check what a region would look like after a plan. Reads "terraform show -json" from stdin.
+
+Prints one line per check, starting with PASS or FAIL. Any FAIL means the plan cannot be approved.
+To allow a new provider or a higher limit, change the rules here in the same pull request.
+"""
+import json
+import sys
+from urllib.parse import urlsplit
+
+MAX_TOKENS = 4096
+ISSUER = "https://login.microsoftonline.com/d2b71c13-af02-4110-8fba-7459cec3dd52/v2.0"
+ALLOWED_HOSTS = {"api.groq.com": "Groq", "integrate.api.nvidia.com": "NVIDIA"}
+ALLOWED_BUILT_IN = {"gemini": "Google"}  # providers whose address Kong knows itself
+
+
+def filled(union):
+    """Terraform lists every possible type. Return the one that is used, as (type, value)."""
+    return next(((kind, value) for kind, value in (union or {}).items() if value and isinstance(value, dict)), (None, {}))
+
+
+def report(problems, passed):
+    if problems:
+        for problem in sorted(set(problems)):
+            print(f"FAIL  {problem}")
+    else:
+        print(f"PASS  {passed}")
+
+
+resources = json.load(sys.stdin).get("planned_values", {}).get("root_module", {}).get("resources", [])
+
+
+def of_type(name):
+    return [item["values"] for item in resources if item["type"] == f"konnect_ai_gateway_{name}"]
+
+
+models = [item.get("model") or item.get("api") or {} for item in of_type("model")]
+logins = {}
+login_problems, limit_problems, provider_problems, key_problems = [], [], [], []
+
+for strategy in of_type("auth_strategy"):
+    entra = strategy.get("openid_connect")
+    if not entra:
+        login_problems.append(f"Login {(strategy.get('key_auth') or {}).get('name', '?')} is not Entra ID")
+        continue
+    config = entra.get("config") or {}
+    logins[entra.get("name")] = True
+    for wrong, text in (
+        (config.get("issuer") != ISSUER, "accepts tokens from another issuer"),
+        (not config.get("audience_required"), "accepts tokens meant for other APIs"),
+        (config.get("auth_methods") != ["bearer"], "allows more than bearer tokens"),
+        (config.get("consumer_optional") is not False, "lets in apps that are not registered"),
+        (bool(config.get("anonymous")), "lets in callers without a token"),
+        (bool(config.get("ignore_signature")), "does not check token signatures"),
+    ):
+        if wrong:
+            login_problems.append(f"Login {entra.get('name')} {text}")
+
+for model in models:
+    name = model.get("name", "?")
+    used = (model.get("access") or {}).get("auth_strategies") or []
+    if not used:
+        login_problems.append(f"Model {name} needs no login")
+    login_problems += [f"Model {name} uses unknown login {login}" for login in used if login not in logins]
+    if not model.get("targets"):
+        provider_problems.append(f"Model {name} has no provider")
+    for target in model.get("targets") or []:
+        kind, config = filled(target.get("config"))
+        limit = config.get("max_tokens")
+        if not limit:
+            limit_problems.append(f"Model {name} has no max_tokens")
+        elif limit > MAX_TOKENS:
+            limit_problems.append(f"Model {name} allows {limit} tokens. The limit is {MAX_TOKENS}")
+        address = config.get("upstream_url") or config.get("upstream_base_url")
+        if address:
+            url = urlsplit(address)
+            if url.scheme != "https" or url.hostname not in ALLOWED_HOSTS:
+                provider_problems.append(f"Model {name} calls {url.scheme}://{url.hostname}, which is not allowed")
+        elif kind not in ALLOWED_BUILT_IN:
+            provider_problems.append(f"Model {name} uses provider type {kind}, which is not allowed")
+
+for provider in of_type("model_provider"):
+    _, details = filled(provider)
+    basic = ((details.get("config") or {}).get("auth") or {}).get("basic") or {}
+    for item in (basic.get("headers") or []) + (basic.get("params") or []):
+        if item.get("value") and not str(item["value"]).startswith("{vault://"):
+            key_problems.append(f"Provider {details.get('name')} has its key in the plan")
+
+servers = [item.get("passthrough_listener") or {} for item in of_type("mcp_server")]
+groups = {item.get("name") for item in of_type("consumer_group")}
+mcp_problems = []
+for server in servers:
+    name = server.get("name", "of another type, which these rules do not cover")
+    access = (server.get("access") or {}).get("consumer") or {}
+    used = access.get("auth_strategies") or []
+    if not used or any(login not in logins for login in used):
+        mcp_problems.append(f"MCP server {name} needs no Entra ID login")
+    if (access.get("default_tool_acls") or {}).get("allow") != ["nobody"] or "nobody" not in groups:
+        mcp_problems.append(f"MCP server {name} does not block tools that are not listed")
+    for tool in server.get("tools") or []:
+        if not (((tool.get("access") or {}).get("acls") or {}).get("allow")):
+            mcp_problems.append(f"MCP server {name} lets every app use {tool.get('name')}")
+    if not (server.get("rate_limiting") or {}).get("limits"):
+        mcp_problems.append(f"MCP server {name} has no limit")
+    logging = (server.get("config") or {}).get("logging") or {}
+    if not logging.get("audits") or logging.get("payloads"):
+        mcp_problems.append(f"MCP server {name} must log who uses a tool, but not what they send")
+
+if not models:
+    print("FAIL  The plan leaves no models")
+report(login_problems, "Every model requires an Entra ID login from a registered app")
+report(limit_problems, f"Every model is limited to {MAX_TOKENS} tokens or less per answer")
+report(provider_problems, f"Only allowed providers: {', '.join([*ALLOWED_BUILT_IN.values(), *ALLOWED_HOSTS.values()])}")
+report(key_problems, "No provider key is in the plan")
+if servers:
+    report(mcp_problems, f"All {len(servers)} MCP servers need a login, block unlisted tools, and have a limit and a log")

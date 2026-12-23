@@ -3,7 +3,8 @@
 Reference implementation of Kong AI Gateway 2.x. Konnect hosts the control planes, one per
 region. Two self-managed gateways, east and west, run in Docker behind an HAProxy load balancer. Apps send a
 token from Microsoft Entra ID, and choose a model by its address: `/gemini/v1`, `/groq/v1` or `/nvidia/v1`.
-The gateway finds the real model behind it, and holds the providers' keys.
+The gateway finds the real model behind it, and holds the providers' keys. The MCP servers of app teams are
+published through the same gateways, at `/mcp/<name>`.
 
 Terraform manages everything in Konnect, through GitHub Actions. Docker Compose runs the gateways.
 
@@ -43,6 +44,8 @@ Both regions have the same entities, each in its own control plane.
 |---|---|---|---|
 | Model provider | `gemini`, `groq`, `nvidia` | Where the model runs, and the key for it | Service |
 | Model | `gemini`, `groq`, `nvidia`, `chat` | The models apps choose from, each with its own address | Route |
+| MCP server | `everything`, `microsoft-learn` | Tools of app teams, each server with its own address | Route |
+| Consumer group | `nobody` | Has no members. Only this group may use unlisted tools, so nobody can. | Consumer group |
 | Auth strategy | `entra-id` | Validates Entra ID tokens (OpenID Connect) | `openid-connect` plugin |
 | Consumer | `kong-api` | An Entra app that may call. `custom_id` is its client ID | Consumer |
 | Vault | `environment` | Lets the gateways read secrets from their own `AI_` variables | None |
@@ -62,6 +65,19 @@ Each model has its own address, and the caller chooses one:
 The address and the `model` field must belong together: `groq` at `/gemini/v1` is refused. Apps never see the
 real model, so it can change without changing any app.
 
+### MCP servers
+
+Each file in `mcp/` publishes one server at `/mcp/<file name>`. The app team runs the server, and the gateway
+passes requests on to it.
+
+| Address | Server | Tools allowed |
+|---|---|---|
+| `/mcp/everything` | The official MCP test server, in the container `mcp-everything` | `echo` |
+| `/mcp/microsoft-learn` | Microsoft Learn, on the internet | `microsoft_docs_search`, `microsoft_docs_fetch` |
+
+The gateway requires an Entra ID token, allows only the listed tools and callers, limits tool calls, and logs
+who used which tool, but not what they sent.
+
 ## 2. Request lifecycle
 
 1. The app gets an access token from Entra ID with its client ID and secret.
@@ -79,13 +95,17 @@ real model, so it can change without changing any app.
 | Path | Purpose | In Git |
 |---|---|---|
 | `terraform/main.tf` | Everything that exists in Konnect | Yes |
+| `terraform/mcp.tf` | Turns the files in `mcp/` into MCP servers, and holds the rules for them | Yes |
+| `mcp/` | One file per MCP server. `_template.yaml` is the form for app teams. | Yes |
+| `test-mcp.py` | Lists and uses the tools of an MCP server through the gateway | Yes |
 | `terraform/terraform.tfstate.d/` | Terraform's record of what it created, one file per region. No secrets. | Yes |
-| `compose.yaml` | East, west and the load balancer | Yes |
+| `compose.yaml` | East, west, the load balancer and the MCP test server | Yes |
 | `haproxy.cfg` | Load balancing and health checks | Yes |
 | `test.sh` | Gets a token and asks a test question | Yes |
 | `.github/workflows/checks.yml` | Validates every pull request and shows its plan | Yes |
 | `.github/workflows/deploy.yml` | Makes a plan and opens an issue that asks for approval | Yes |
 | `.github/workflows/approve.yml` | Applies the plan when someone approves it in the issue | Yes |
+| `ci/check_plan.py` | The rules a plan must meet before it can be approved | Yes |
 | `ci/deploy.sh`, `ci/approval.sh`, `ci/check_secrets.py` | The steps behind the workflows | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes |
 | `endpoints.east.env`, `endpoints.west.env` | Konnect addresses, written by Terraform | No |
@@ -163,7 +183,10 @@ bash test.sh "Say hello"
 | 6 | A token from an app that is not a consumer, such as `reports-app` | Refused |
 | 7 | `bash test.sh "Say hello" gemini`, then `groq` and `nvidia` | `200`, with the real model in the `model` field of the answer |
 | 8 | `bash test.sh "Say hello" groq east`, then `groq west` | `200` from that region, without the load balancer |
-| 9 | **Checks** on a pull request without changes to `terraform/` | No changes, for both regions |
+| 9 | `python3 test-mcp.py everything` | Only `echo` is listed |
+| 10 | `python3 test-mcp.py everything echo message=hello` | `Echo: hello` |
+| 11 | `python3 test-mcp.py everything get-sum a=2 b=3` | `403`: the server has this tool, but it is not allowed |
+| 12 | **Checks** on a pull request without changes to `terraform/` or `mcp/` | No changes, for both regions |
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/v1/chat/completions \
@@ -228,7 +251,8 @@ access token as its API key. Such clients send the key as `Authorization: Bearer
 |---|---|
 | Change the setup | Edit `terraform/main.tf`, deploy east, test it, then deploy west. No restart is needed. |
 | Change the real model behind an address | Edit `local.models`, or `targets` for `chat`, in `terraform/main.tf`, then deploy |
-| Add a model | Add an entry to `local.models`. Its key becomes the name and the address. For a new provider, also add its key to `.env.gateway` and recreate the gateways first. |
+| Add a model | Add an entry to `local.models`, and allow a new provider in `ci/check_plan.py`. Its key becomes the name and the address. For a new provider, also add its key to `.env.gateway` and recreate the gateways first. |
+| Add an MCP server | See [Onboarding an MCP server](#onboarding-an-mcp-server) |
 | Replace a provider key | Write a new `.env.gateway` (build step 2), then `docker compose up -d --no-deps --force-recreate east`, test, and repeat for `west` |
 | Let another app call | Add its name and client ID to `callers` in `terraform/main.tf`, then deploy |
 | Replace a client secret | In Entra ID. The gateway needs no change. |
@@ -271,9 +295,27 @@ Git holds the setup and its state, but not the secrets. After cloning the reposi
 
 Do not run `terraform workspace new`. Both workspaces come with the state.
 
+### Onboarding an MCP server
+
+1. The app team copies `mcp/_template.yaml` to `mcp/<name>.yaml`, fills it in and opens a pull request.
+2. **Checks** refuses a file that breaks a rule, with the file name and the reason.
+3. The platform team reviews it: is the server trusted, is each tool really `read` or `write`, and who needs it?
+4. After merging, deploy east as below, run `python3 test-mcp.py <name>`, then deploy west.
+
+| Rule | Why |
+|---|---|
+| `owner` is an email address | Someone to call when it breaks |
+| `url` uses HTTPS and a host name. Only `mcp-everything`, inside Docker, may use HTTP. | Requests cannot be read on the way |
+| Tools that are not listed are blocked | A tool the team adds later is not open by accident |
+| A `write` tool names its own callers | Changing data is a separate decision from reading it |
+| `limit_per_minute` is from 1 to 600 | One app cannot overload the server. Each gateway counts separately. |
+| Unknown fields are refused | A spelling mistake cannot weaken a rule |
+
+To remove a server, delete its file and approve with `approve east deletes`.
+
 ### Applying changes
 
-Changes to `terraform/` go through GitHub. The only secret it needs is `KONNECT_TOKEN`.
+Changes to `terraform/` and `mcp/` go through GitHub. The only secret it needs is `KONNECT_TOKEN`.
 
 1. Make the change on a branch and open a pull request.
 2. **Checks** validates the files, looks for leaked keys, and shows the plan of each region on the run's summary page.
@@ -291,12 +333,12 @@ Changes to `terraform/` go through GitHub. The only secret it needs is `KONNECT_
 
    | Comment | What happens |
    |---|---|
-   | `approve` | Applies exactly that plan, commits the new state to `main`, and closes the issue |
-   | `approve deletes` | The same, for a plan that deletes or replaces something |
+   | `approve east`, `approve west` or `approve both` | Checks everything again, applies exactly that plan, commits the new state to `main`, and closes the issue |
+   | `approve east deletes` | The same, for a plan that deletes or replaces something. Use the region of the plan. |
    | `reject` | Closes the issue and changes nothing |
 
    The result is written in the issue, so it keeps a record of who decided what. Other comments are ignored,
-   so the plan can be discussed there.
+   so the plan can be discussed there. The region must be the one in the issue.
 
 6. Run `git pull` before the next change, to get the new state.
 
@@ -307,7 +349,7 @@ gh workflow run deploy.yml -f region=east          # or west, or both
 gh run watch
 gh issue list --label konnect-plan
 gh issue view ISSUE_NUMBER
-gh issue comment ISSUE_NUMBER --body approve
+gh issue comment ISSUE_NUMBER --body "approve east"
 gh run watch
 git pull
 ```
@@ -317,12 +359,26 @@ A plan expires after 3 days. If a check or deployment fails, `gh run view --log-
 Until west is deployed too, the regions differ, and the load balancer can send a caller to either one.
 Pull requests show what is still waiting for each region.
 
+Before asking, the pipeline checks the plan and shows the result in the issue. If a check fails, the plan cannot
+be approved. Pull requests run the same checks, except the last one:
+
+| Check | Protects against |
+|---|---|
+| Every model requires an Entra ID login from a registered app | An open model that anyone can use |
+| Every model has a limit of 4,096 tokens or less per answer | Unexpected cost |
+| Models call only allowed providers, over HTTPS | Sending questions to an unknown company |
+| Every MCP server needs a login, blocks unlisted tools, and has a limit and a log | A tool that anyone can use, or use without a trace |
+| No provider key is in the plan | A key in the state or in an issue |
+| East already has this version, for a plan for west | A change that was never tried |
+
+To allow a new provider or a higher limit, change the rules in `ci/check_plan.py` in the same pull request.
+
 | Safeguard | Why |
 |---|---|
 | Nothing is applied without an approved plan | Someone has read the changes first |
 | A plan is refused if the files or the state changed after it was made, and works only once | What is applied is what was reviewed |
 | Only people with write access can decide | Others may comment, but not deploy |
-| A plan that deletes or replaces something needs `approve deletes` | An edit should not remove something by surprise |
+| A plan that deletes or replaces something needs `deletes` in the comment | An edit should not remove something by surprise |
 | When something is deleted, the models move first and the old item is deleted after | Otherwise the model would still use what is being deleted |
 | It stops if a state file is missing | Terraform would create a second AI Gateway |
 | One deployment at a time | State in Git has no lock |
@@ -343,7 +399,7 @@ unset TF_WORKSPACE
 Each saved plan works once. To replace something the model uses, such as the login, first run both
 commands with `-target=konnect_ai_gateway_model.chat -target=konnect_ai_gateway_model.by_name` added to the plan, then run them again without it.
 
-The certificate is valid for 365 days. To replace it, run build step 1, deploy `both` with the comment `approve deletes`,
+The certificate is valid for 365 days. To replace it, run build step 1, deploy `both` with the comment `approve both deletes`,
 then `docker compose up -d --force-recreate`. The gateways disconnect from Konnect in between, but keep
 answering with the setup they have.
 
@@ -360,6 +416,8 @@ answering with the setup they have.
 | Terraform plans to add everything again | It cannot find the region's file in `terraform/terraform.tfstate.d/` | Do not apply. Restore the state file first. |
 | `404` | The address does not exist, or the `model` field does not belong to it | Use a pair from [Models](#models) |
 | `401` | The token is missing, expired or meant for another API, or its app is not a consumer | Get a new token, and check `callers` |
+| `403` from `/mcp/...` | The tool is not listed in that server's file, or the app is not in its `callers` | Change the file in `mcp/`, then deploy |
+| `502` or `503` from `/mcp/everything` | The test server is not running, or still starting | `docker compose up -d`, then `docker compose logs mcp-everything` |
 | `AADSTS7000215` | Entra ID does not accept the client secret | Create one with `az ad app credential reset --append` |
 | `The files or the state changed after this plan was made` | Another change or deployment came in between, or the plan was already applied | Run **Deploy to Konnect** again and review the new plan |
 | `Saved plan is stale` | The plan was already applied, or the state changed since | Run `plan` again |
@@ -384,6 +442,8 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | AI Gateway 2.x, not AI plugins on the API gateway | Providers and models are separate entities, and the API gateway is unaffected | decK does not manage it in Konnect |
 | Terraform for Konnect | Changes are reviewed as a plan, and removed items are deleted | Its state must be protected and kept current |
 | One address per model, chosen by the caller | Each app decides on quality, speed and cost | The caller must handle a busy provider |
+| One file per MCP server | App teams fill in a form and need no Terraform | A new field needs a change in `mcp.tf` |
+| MCP requests are passed through | The app team keeps control of its server and tools | The gateway supports only servers that use Streamable HTTP |
 | Approval in an issue | GitHub's own approval step needs a public repository or an Enterprise plan | Anyone who can write to the repository can approve, including the author |
 | Docker Compose for the gateways | Keeps the provider keys out of the Terraform state | Two tools to run |
 | One control plane per region | A change reaches one region at a time, so a bad one can be caught in east | Two deployments, and the regions can differ in between |
@@ -395,6 +455,8 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 
 | Gap | Effect | Next step |
 |---|---|---|
+| MCP servers that need their own login are not supported | Only open or internal servers can be added | Add a vault reference, as for the providers |
+| `read` and `write` are what the app team says | The gateway cannot tell what a tool does | Check it during the review |
 | No automatic switch between providers | When one is busy, its callers get an error | Add the other provider as a second target of `chat`, tried only if the first fails |
 | No token limit per app | One caller can use the whole budget | Limit tokens, with a counter shared by both regions |
 | No prompt checks | Any text is sent to the chosen provider | Add a prompt guard and personal data removal |

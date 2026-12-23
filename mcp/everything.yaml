@@ -1,0 +1,10 @@
+# The official MCP test server, running next to the gateways. Plays the part of an internal app team.
+owner: platform-demo@example.com
+description: MCP test server
+url: http://mcp-everything:3001/mcp   # inside the Docker network, so HTTP is accepted
+data: public
+limit_per_minute: 20
+callers: [kong-api]
+tools:
+  - name: echo
+    access: read
