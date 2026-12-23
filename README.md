@@ -398,7 +398,8 @@ codex mcp add kong-deepwiki --url http://localhost:8000/mcp/deepwiki --bearer-to
 After onboarding a server, add it to `.mcp.json` and `.codex/config.toml` too.
 
 These tools act on what a server returns, so read a tool call before approving it. Everyone who uses this setup
-appears in the logs as the app `kong-api`, not under their own name.
+appears in the logs as the app `kong-api`, not under their own name. See
+[Planned: sign-in per person](#planned-sign-in-per-person).
 
 ### Call it from code
 
@@ -906,6 +907,7 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | AI Gateway 2.x, not AI plugins on the API gateway | Providers and models are separate entities, and the API gateway is unaffected | decK does not manage it in Konnect |
 | Terraform for Konnect | Changes are reviewed as a plan, and removed items are deleted | Its state must be protected and kept current |
 | One address per model, chosen by the caller | Each app decides on quality, speed and cost | The caller must handle a busy provider |
+| No automatic switch to another model | An app gets exactly the model it asked for, and its question goes to one company only | When a provider is busy or out of quota, its models return an error, `chat` included |
 | One file per model, MCP server and agent | App teams fill in a form and need no Terraform | A new field needs a change in `models.tf`, `mcp.tf` or `agents.tf` |
 | MCP requests are passed through | The app team keeps control of its server and tools | The gateway supports only servers that use Streamable HTTP |
 | Approval in an issue | GitHub's own approval step needs a public repository or an Enterprise plan | Anyone who can write to the repository can approve, including the author |
@@ -919,12 +921,38 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 
 | Gap | Effect | Next step |
 |---|---|---|
-| VS Code, Claude Code and Codex use the token of an app | It must be renewed by hand every hour, and the logs do not show who used a tool | Let each user sign in with Entra ID |
+| VS Code, Claude Code and Codex use the token of an app | It must be renewed by hand every hour, and the logs do not show who used a tool | Build the [sign-in per person](#planned-sign-in-per-person) |
 | MCP servers and agents that need their own login are not supported | Only open or internal ones can be added | Add a vault reference, as for the providers |
 | `read` and `write` are what the app team says | The gateway cannot tell what a tool or an agent does | Check it during the review |
-| No automatic switch between providers | When one is busy, its callers get an error | Add the other provider as a second target of `chat`, tried only if the first fails |
 | No token budget per app | `max_tokens` limits one answer, but one app can still use the whole budget | Limit tokens, with a counter shared by both regions |
 | No prompt checks | Any text is sent to the chosen provider | Add a prompt guard and personal data removal |
 | Providers retire models, and nothing here warns about it | `410` until the model is changed | Check the provider's model list now and then, or run `test.sh` for each model on a schedule |
 | Plain HTTP on `localhost` | Tokens travel unencrypted. Acceptable on one machine only. | Add TLS to the load balancer |
 | The pipeline does not test the live gateway | It checks the setup, not the answers | Run `test.sh` after a deployment, or host the gateways where GitHub can reach them |
+
+### Planned: sign-in per person
+
+**Not built yet.** Today VS Code, Claude Code and Codex use the token of the app `kong-api`, so the logs cannot show who used
+a tool. In this design, each person uses a token of their own:
+
+1. The person signs in once with their own Entra ID account: `az login`.
+2. The tool gets a token for this gateway from the Azure CLI. It belongs to the person, not to an app.
+3. The gateway reads the person's object ID (`oid`) from the token and finds the matching consumer, such as `srinivas`.
+4. The usual rules apply: only the listed models, tools and agents. Konnect records the call under that consumer.
+
+| What has to change | How |
+|---|---|
+| The Entra app `kong-api` | Add a permission that people can use, and allow the Azure CLI to ask for it |
+| `consumer_claims` in `terraform/main.tf` | Match on `oid` instead of `azp`. Both people and apps have one, so the apps move to their object ID too. |
+| People | A list in Terraform with each person's name and object ID, in one group such as `developers` |
+| `callers` in the YAML files | `developers` can be named like an app |
+| Claude Code and Codex | A small helper command gives them a fresh token when they connect, so nobody renews it by hand |
+| VS Code | Takes the token from the environment, so it still needs a restart after about an hour |
+
+| Decision | Reason |
+|---|---|
+| `az login`, not the browser sign-in built into the tools | They send Entra ID a `resource` value that it often refuses (`AADSTS9010010`). It would need an extra service in between. |
+| Object ID, not the email address | An email address can change or be given to someone else |
+| No shared client secret on laptops | Someone who leaves loses access with their Entra ID account |
+
+Still to test: that a person's token works through the gateway, and that Konnect shows the person's name.
