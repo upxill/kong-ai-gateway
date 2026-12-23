@@ -43,7 +43,7 @@ Both regions have the same entities, each in its own control plane.
 | Entity | Name | Purpose | API gateway counterpart |
 |---|---|---|---|
 | Model provider | `gemini`, `groq`, `nvidia` | Where the model runs, and the key for it | Service |
-| Model | `gemini`, `groq`, `nvidia`, `chat` | The models apps choose from, each with its own address | Route |
+| Model | `gemini`, `groq`, `nvidia`, one for each version such as `groq-20b`, and `chat` | The models apps choose from, each with its own address | Route |
 | MCP server | `everything`, `microsoft-learn`, `deepwiki` | Tools of app teams, each server with its own address | Route |
 | Consumer group | `app-kong-api` | One per app. Models allow apps by group. | Consumer group |
 | Consumer group | `nobody` | Has no members. Only this group may use unlisted tools, so nobody can. | Consumer group |
@@ -55,17 +55,22 @@ Both regions have the same entities, each in its own control plane.
 
 ### Models
 
-Each file in `models/` publishes one model at `/<file name>/v1`, for the apps named in it. The caller chooses one:
+Each file in `models/` holds one model with all its versions, for the apps named in it. The caller chooses the model
+and, if it matters, the version: `/<file name>/v1` for the default version, or `/<file name>-<version>/v1` for a fixed one.
 
 | Address | `"model"` in the request | Real model | Provider |
 |---|---|---|---|
-| `/gemini/v1/chat/completions` | `gemini` | `gemini-4-hydrogen` | Google Gemini |
-| `/groq/v1/chat/completions` | `groq` | `openai/gpt-oss-120b` | Groq, through its OpenAI-compatible API |
-| `/nvidia/v1/chat/completions` | `nvidia` | `nvidia/nemotron-3.5-lightning-30b-a3b` | NVIDIA, through its OpenAI-compatible API |
+| `/gemini/v1/chat/completions` | `gemini` | The default version, `v4` | Google Gemini |
+| `/gemini-v4/v1/chat/completions` | `gemini-v4` | `gemini-4-hydrogen` | Google Gemini |
+| `/groq/v1/chat/completions` | `groq` | The default version, `120b` | Groq, through its OpenAI-compatible API |
+| `/groq-120b/v1/chat/completions` | `groq-120b` | `openai/gpt-oss-120b` | Groq |
+| `/groq-20b/v1/chat/completions` | `groq-20b` | `openai/gpt-oss-20b` | Groq |
+| `/nvidia/v1/chat/completions` | `nvidia` | The default version, `v3-5` | NVIDIA, through its OpenAI-compatible API |
+| `/nvidia-v3-5/v1/chat/completions` | `nvidia-v3-5` | `nvidia/nemotron-3.5-lightning-30b-a3b` | NVIDIA |
 | `/v1/chat/completions` | `chat` | `gemini-4-hydrogen` | Google Gemini. The default, for every registered app. Set in `terraform/main.tf`. |
 
 The address and the `model` field must belong together: `groq` at `/gemini/v1` is refused. Apps never see the
-real model, so it can change without changing any app.
+real model, so the default version can change without changing any app.
 
 ### MCP servers
 
@@ -438,7 +443,7 @@ Ask the app team for:
 | Who is contacted about cost or problems? | `owner` |
 | What is it for? | `description` |
 | Which approved provider: `gemini`, `groq` or `nvidia`? | `provider` |
-| Which of its models? | `versions`, with `model` exactly as the provider writes it |
+| Which of its models? | `versions`, with the name exactly as the provider writes it, and `default` for the usual one |
 | How sensitive is the data they will send? | `data` |
 | How long may one answer be? | `max_tokens`, which includes the model's thinking |
 | Which apps may use it? A new app also needs its Entra client ID in `callers` in `terraform/main.tf`. | `callers` |
@@ -454,7 +459,7 @@ Then:
 |---|---|
 | `provider` is on the approved list | Teams cannot send data to an unknown company, and never handle a provider key |
 | `confidential` data needs a provider approved for it. None is so far. | It leaves the company |
-| The shares of the versions add up to 100, and each version is listed once | It is clear what gets the requests |
+| `default` is one of the versions in the file | Apps that name no version always get an answer |
 | `max_tokens` is from 1 to 4096 | Caps the cost of one answer |
 | `callers` names registered apps | Only those apps can use the model |
 | The name is not `chat`, `mcp` or `v1` | Those addresses are taken |
@@ -464,32 +469,31 @@ To remove a model, delete its file and approve with `approve east deletes`.
 
 ### Changing the version of a model
 
-One file holds all versions of a model. Its address stays the same, so apps change nothing.
+One file holds all versions of a model. The app chooses which one it calls:
 
 ```yaml
+# models/groq.yaml
+default: 120b
 versions:
-  - model: old-version
-    share: 90
-  - model: new-version
-    share: 10
+  120b: openai/gpt-oss-120b
+  20b: openai/gpt-oss-20b
 ```
 
-1. Test the new version directly at the provider.
-2. Add it with a small share, and deploy east, then west.
-3. Raise its share step by step, for example to 50, then 100.
-4. Remove the old version.
+| The app asks for | It gets |
+|---|---|
+| `groq` at `/groq/v1` | The default version, `120b` |
+| `groq-120b` at `/groq-120b/v1` | Always `120b` |
+| `groq-20b` at `/groq-20b/v1` | Always `20b` |
 
-To go back, set the new version to `share: 0` and the old one to 100. If the old version is already retired, replace it in one step.
+| Task | Change in the file |
+|---|---|
+| Add a version | Add a line under `versions` |
+| Make it the usual one | Change `default`. Apps that name no version move to it. |
+| Go back | Change `default` back |
+| Remove a version | Tell the apps that name it, delete its line, and approve with `approve east deletes` |
 
-The `model` field of an answer shows which version gave it. This counts them over 20 requests:
-
-```bash
-for i in $(seq 20); do bash test.sh "Say hello" groq | grep -o '"model":"[^"]*"'; done | sort | uniq -c
-```
-
-`callers`, `data` and `max_tokens` apply to all versions. During the change, one user can get answers from both.
-If a version cannot be reached, Kong tries the other one. For a different provider, or if apps must choose the
-version themselves, use a second file.
+Test each version with `bash test.sh "Say hello" groq-20b east`. `callers`, `data` and `max_tokens` apply to all
+versions. For a different provider, use a second file.
 
 ### Onboarding an MCP server
 
@@ -639,7 +643,7 @@ answering with the setup they have.
 | `400`, `401` or `403` with an error from a provider | That provider's key is missing, wrong or restricted. The Groq and NVIDIA values must start with `Bearer `. | Check `.env.gateway`, then recreate the gateways |
 | `403` from a model | The app is not in `callers` in that model's file | Add it, then deploy |
 | `401`, `Invalid issuer` from NVIDIA | NVIDIA received the caller's Entra ID token instead of its own key | The provider needs its key under `auth.headers`, and the model needs the policy `remove-caller-token` |
-| `410`, "reached its end of life" | The provider has retired the model | Pick another from the provider's model list, test it, and change it under `versions` in the file in `models/`. Callers change nothing. |
+| `410`, "reached its end of life" | The provider has retired the model | Pick another from the provider's model list, test it, and change it under `versions` in the file in `models/`. Callers of the default version change nothing. |
 | `429` | The provider's limit is used up | Wait, or use a paid tier |
 | Answer cut short, `finish_reason: length` | It reached `max_tokens`, which includes thinking | Raise `max_tokens` in the model's file in `models/`, or in `terraform/main.tf` for `chat` |
 | Connection refused, `ECONNREFUSED` | The load balancer is not running, or Postman runs in a browser without its desktop agent | `docker compose up -d`, or use the Postman app |

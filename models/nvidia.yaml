@@ -4,6 +4,6 @@ provider: nvidia
 data: internal
 max_tokens: 4096
 callers: [kong-api]
+default: v3-5
 versions:
-  - model: nvidia/nemotron-3.5-lightning-30b-a3b
-    share: 100
+  v3-5: nvidia/nemotron-3.5-lightning-30b-a3b

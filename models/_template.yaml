@@ -11,8 +11,9 @@ max_tokens: 2048                      # the most one answer may use, 1 to 4096
 # Apps that may use it. They must be registered in terraform/main.tf, under "callers".
 callers: [kong-api]
 
-# The provider's own name for the model, and how many percent of the requests it gets. The shares add up to 100.
-# To move to a new version, add it here with a small share, raise that step by step, then remove the old one.
+# Every version, as "your name for it: the provider's own name". Apps choose:
+#   support-chat         the default version, which you can change here without changing any app
+#   support-chat-120b    always this version
+default: 120b
 versions:
-  - model: openai/gpt-oss-120b
-    share: 100
+  120b: openai/gpt-oss-120b

@@ -4,8 +4,7 @@ provider: groq
 data: internal
 max_tokens: 4096
 callers: [kong-api]
+default: 120b
 versions:
-  - model: openai/gpt-oss-120b
-    share: 50
-  - model: openai/gpt-oss-20b
-    share: 50
+  120b: openai/gpt-oss-120b
+  20b: openai/gpt-oss-20b
