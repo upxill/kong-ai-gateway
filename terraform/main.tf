@@ -181,6 +181,12 @@ resource "konnect_ai_gateway_policy" "remove_caller_token" {
   display_name = "Remove the caller's token"
   type         = "request-transformer"
   config       = jsonencode({ remove = { headers = ["Authorization"] } })
+
+  # Konnect fills in every other setting when it returns this, which would look like a change each time.
+  # So edits to config are not applied: rename the policy instead. ci/check_plan.py checks what Konnect really has.
+  lifecycle {
+    ignore_changes = [config]
+  }
 }
 
 # --- Models: what callers ask for ---
