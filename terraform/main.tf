@@ -1,6 +1,7 @@
 # The AI Gateway in Konnect, once per region
 # Each region is a Terraform workspace, east or west, with its own state and control plane.
 # State is kept in Git, so nothing secret may be managed here. See README.
+# There is no backend block on purpose: with one, a fresh checkout cannot start with a region selected.
 terraform {
   required_version = ">= 1.7"
 
@@ -9,10 +10,6 @@ terraform {
       source  = "kong/konnect"
       version = "~> 3.33"
     }
-  }
-
-  backend "local" {
-    path = "terraform.tfstate"
   }
 }
 
