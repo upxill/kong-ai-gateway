@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "kong-deepwiki": {
+      "type": "http",
+      "url": "http://localhost:8000/mcp/deepwiki",
+      "headers": {
+        "Authorization": "Bearer ${KONG_TOKEN}"
+      }
+    },
+    "kong-microsoft-learn": {
+      "type": "http",
+      "url": "http://localhost:8000/mcp/microsoft-learn",
+      "headers": {
+        "Authorization": "Bearer ${KONG_TOKEN}"
+      }
+    },
+    "kong-everything": {
+      "type": "http",
+      "url": "http://localhost:8000/mcp/everything",
+      "headers": {
+        "Authorization": "Bearer ${KONG_TOKEN}"
+      }
+    }
+  }
+}
