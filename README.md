@@ -5,7 +5,7 @@ gateways, east and west, run in Docker behind an HAProxy load balancer. Apps cal
 a token from Microsoft Entra ID, and ask for a model called `chat`. The gateway decides which real model
 answers, and holds the provider's key.
 
-Terraform manages everything in Konnect. Docker Compose runs the gateways.
+Terraform manages everything in Konnect, through GitHub Actions. Docker Compose runs the gateways.
 
 **Scope:** local proof of concept on macOS. It demonstrates behaviour, not production availability:
 everything shares one laptop. It is separate from the API gateway
@@ -69,10 +69,14 @@ Apps depend only on the name `chat`. Changing the model or provider needs no cha
 | `compose.yaml` | East, west and the load balancer | Yes |
 | `haproxy.cfg` | Load balancing and health checks | Yes |
 | `test.sh` | Gets a token and asks a test question | Yes |
+| `.github/workflows/checks.yml` | Validates every pull request and shows its plan | Yes |
+| `.github/workflows/deploy.yml` | Applies `main` to Konnect, started by hand | Yes |
+| `ci/deploy.sh`, `ci/check_secrets.py` | The steps behind both workflows | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes |
 | `endpoints.env` | Konnect addresses, written by Terraform | No |
 | `.env.gateway` | **Secret.** The Gemini key | No |
-| `certs/` | **Private key** and certificate | No |
+| `certs/data-plane.crt` | Public certificate. Terraform uploads it. | Yes |
+| `certs/data-plane.key` | **Secret.** The private key | No |
 
 ### Credentials
 
@@ -84,7 +88,7 @@ text. The state is in Git, so no key may pass through Terraform.
 | Gemini key | The gateways, to call Google | `.env.gateway` | Only a reference: `{vault://environment/gemini-api-key}` |
 | Client secret | Apps, to get a token | Entra ID and the app. The gateway never sees it. | No |
 | Data plane private key | The gateways, to connect to Konnect | `certs/data-plane.key` | No, only the public certificate |
-| Konnect token | Terraform | Your terminal session | No |
+| Konnect token | Terraform | The GitHub secret `KONNECT_TOKEN`, or your terminal session | No |
 
 ## 4. Build
 
@@ -192,10 +196,10 @@ access token as its API key. Such clients send the key as `Authorization: Bearer
 
 | Task | How |
 |---|---|
-| Change the setup | Edit `terraform/main.tf`, then plan and apply. Both regions update, with no restart. |
-| Change the model | Edit `targets` under the model, then plan and apply |
+| Change the setup | Edit `terraform/main.tf` and deploy. Both regions update, with no restart. |
+| Change the model | Edit `targets` under the model, then deploy |
 | Replace the Gemini key | Write a new `.env.gateway` (build step 2), then `docker compose up -d --force-recreate east`, test, and repeat for `west` |
-| Let another app call | Add its name and client ID to `callers` in `terraform/main.tf`, then plan and apply |
+| Let another app call | Add its name and client ID to `callers` in `terraform/main.tf`, then deploy |
 | Replace a client secret | In Entra ID. The gateway needs no change. |
 | Stop or start one region | `docker compose stop east`, `docker compose start east` |
 | Stop everything | `docker compose down`. Konnect keeps the setup. |
@@ -220,27 +224,39 @@ new name already exists, `mv` puts this one inside it, so check first. Move the 
 
 ### Applying changes
 
+Changes to `terraform/` go through GitHub. The only secret it needs is `KONNECT_TOKEN`.
+
+1. Make the change on a branch and open a pull request.
+2. **Checks** validates the files, looks for leaked keys, and shows the plan on the run's summary page.
+3. Review the plan and merge.
+4. Start **Actions > Deploy to Konnect > Run workflow**. It applies the plan, confirms that nothing is
+   left to change, and commits the new state to `main`.
+5. Run `git pull` before the next change, to get that state.
+
+| Safeguard | Why |
+|---|---|
+| Deletes and replacements stop the deployment unless `allow_deletes` is ticked | An edit should not remove something by surprise |
+| With `allow_deletes`, the model moves first and the old item is deleted after | Otherwise the model would still use what is being deleted |
+| It stops if the state file is missing | Terraform would create a second AI Gateway |
+| One deployment at a time | State in Git has no lock |
+| The state is committed even if the apply fails partway | Terraform must know what it already created |
+
+The pipeline covers Konnect only. The gateways run on this Mac, which GitHub cannot reach, so changes to
+`compose.yaml` or `haproxy.cfg` still need `docker compose up -d` here, and so does `bash test.sh`.
+
+**By hand**, if GitHub is unavailable. Run `git pull` first, and commit the state afterwards:
+
 ```bash
 terraform -chdir=terraform plan -out=saved.tfplan
 terraform -chdir=terraform apply saved.tfplan
 ```
 
-Each saved plan works once. Run `plan` again before every `apply`.
+Each saved plan works once. To replace something the model uses, such as the login, first run both
+commands with `-target=konnect_ai_gateway_model.chat` added to the plan, then run them again without it.
 
-**Replacing something the model uses**, such as the login or the provider, takes two rounds. In one round,
-Terraform deletes the old item before the model has moved to the new one, and Konnect may refuse. Move the
-model first, then run the normal plan and apply to remove the old item:
-
-```bash
-terraform -chdir=terraform plan -out=saved.tfplan -target=konnect_ai_gateway_model.chat
-terraform -chdir=terraform apply saved.tfplan
-```
-
-Commit `terraform/terraform.tfstate` after every apply. Git gives no locking, so only one person should
-apply at a time.
-
-The certificate is valid for 365 days. To replace it, run build step 1 and step 3, then
-`docker compose up -d --force-recreate`.
+The certificate is valid for 365 days. To replace it, run build step 1, deploy with `allow_deletes`,
+then `docker compose up -d --force-recreate`. The gateways disconnect from Konnect in between, but keep
+answering with the setup they have.
 
 ## 7. Troubleshooting
 
@@ -279,4 +295,4 @@ The certificate is valid for 365 days. To replace it, run build step 1 and step 
 | No prompt checks | Any text is sent to Google | Add a prompt guard and personal data removal |
 | No scope or role check | Any registered caller can use every model | Define app roles and set `roles_required` |
 | Plain HTTP on `localhost` | Tokens travel unencrypted. Acceptable on one machine only. | Add TLS to the load balancer |
-| Applied by hand | No second person reviews a plan | A pipeline that shows the plan, then applies it |
+| The pipeline does not test the live gateway | It checks the setup, not the answers | Run `test.sh` after a deployment, or host the gateways where GitHub can reach them |
