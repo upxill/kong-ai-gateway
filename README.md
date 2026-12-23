@@ -100,6 +100,7 @@ who used which tool, but not what they sent. It removes the caller's token befor
 | `terraform/main.tf` | Everything that exists in Konnect | Yes |
 | `terraform/mcp.tf` | Turns the files in `mcp/` into MCP servers, and holds the rules for them | Yes |
 | `mcp/` | One file per MCP server. `_template.yaml` is the form for app teams. | Yes |
+| `.mcp.json`, `.codex/config.toml` | The MCP servers for VS Code, Claude Code and Codex. No secrets. | Yes |
 | `test-mcp.py` | Lists and uses the tools of an MCP server through the gateway | Yes |
 | `terraform/terraform.tfstate.d/` | Terraform's record of what it created, one file per region. No secrets. | Yes |
 | `compose.yaml` | East, west, the load balancer and the MCP test server | Yes |
@@ -243,6 +244,97 @@ pm.environment.set("access_token", pm.response.json().access_token);
 
 Do not export the environment into this folder, because it can contain the secret.
 
+### Test an MCP server
+
+`test-mcp.py` gets a token, starts an MCP session and lists or uses tools, as an AI app would. It asks for the
+client secret if `CLIENT_SECRET` is not set.
+
+```bash
+python3 test-mcp.py deepwiki
+python3 test-mcp.py deepwiki read_wiki_structure repoName=Kong/kong
+python3 test-mcp.py deepwiki ask_wiki_question repoName=Kong/kong question="What is Kong?"
+```
+
+| Command | Expected |
+|---|---|
+| Only the server name | The allowed tools, and no others |
+| An allowed tool | Its answer |
+| A tool that is not in the server's file | `403` |
+
+Add `east` or `west` at the end to test one region. To see that a token is required:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8000/mcp/deepwiki \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}'
+```
+
+This must print `401`.
+
+### Use the MCP servers in VS Code, Claude Code and Codex
+
+The settings are in this folder and hold no secrets. Each tool reads the token from the variable `KONG_TOKEN`.
+
+| Tool | Settings |
+|---|---|
+| Claude Code, VS Code | `.mcp.json` |
+| Codex | `.codex/config.toml` |
+
+First get a token. The secret is asked for and not stored:
+
+```bash
+unset CLIENT_SECRET
+export KONG_TOKEN=$(python3 test-mcp.py --token)
+```
+
+Then start the tool **from the same terminal**, so that it sees the token.
+
+**VS Code** needs GitHub Copilot. Quit VS Code completely first, then:
+
+```bash
+code .
+```
+
+1. Trust the folder, then run **MCP: List Servers** from the Command Palette and start `kong-deepwiki`.
+2. Open the chat in agent mode and ask: *Use kong-deepwiki to list the documentation topics of Kong/kong.*
+
+**Claude Code**
+
+```bash
+claude
+```
+
+1. Accept the project's MCP servers when asked, then run `/mcp`. The three servers should be connected.
+2. Ask the same question.
+
+**Codex**
+
+```bash
+codex
+```
+
+1. Trust the folder when asked, then run `/mcp` to see the servers.
+2. Ask the same question.
+
+To use a server in every project, add it to the tool's user settings instead:
+
+```bash
+claude mcp add --transport http --scope user kong-deepwiki http://localhost:8000/mcp/deepwiki --header 'Authorization: Bearer ${KONG_TOKEN}'
+codex mcp add kong-deepwiki --url http://localhost:8000/mcp/deepwiki --bearer-token-env-var KONG_TOKEN
+```
+
+| Symptom | Fix |
+|---|---|
+| `401`, or the tool asks to sign in | The token lasts about an hour. Quit the tool, get a new token, and start it again from that terminal. |
+| `403` | The tool is not in the server's file in `mcp/` |
+| `429` | More calls than `limit_per_minute` |
+| No servers in the list | The tool was not started in this folder, or the folder is not trusted |
+
+After onboarding a server, add it to `.mcp.json` and `.codex/config.toml` too.
+
+These tools act on what a server returns, so read a tool call before approving it. Everyone who uses this setup
+appears in the logs as the app `kong-api`, not under their own name.
+
 ### Call it from code
 
 Any OpenAI-compatible client works with a model's base URL, such as `http://localhost:8000/groq/v1`, its name, `groq`, and an
@@ -319,7 +411,7 @@ Then:
 1. The app team copies `mcp/_template.yaml` to `mcp/<name>.yaml`, fills it in and opens a pull request.
 2. **Checks** refuses a file that breaks a rule, with the file name and the reason.
 3. The platform team reviews it: is the server trusted, is each tool really `read` or `write`, and who needs it?
-4. After merging, deploy east as below, run `python3 test-mcp.py <name>`, then deploy west.
+4. After merging, deploy east as below, run `python3 test-mcp.py <name> east`, then deploy west.
 
 | Rule | Why |
 |---|---|
@@ -477,6 +569,7 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 
 | Gap | Effect | Next step |
 |---|---|---|
+| VS Code, Claude Code and Codex use the token of an app | It must be renewed by hand every hour, and the logs do not show who used a tool | Let each user sign in with Entra ID |
 | MCP servers that need their own login are not supported | Only open or internal servers can be added | Add a vault reference, as for the providers |
 | `read` and `write` are what the app team says | The gateway cannot tell what a tool does | Check it during the review |
 | No automatic switch between providers | When one is busy, its callers get an error | Add the other provider as a second target of `chat`, tried only if the first fails |

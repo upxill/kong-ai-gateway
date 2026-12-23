@@ -4,6 +4,7 @@
     python3 test-mcp.py everything                          list the tools you may use
     python3 test-mcp.py everything echo message=hello       use a tool
     python3 test-mcp.py everything echo message=hello east  one region only: east or west
+    python3 test-mcp.py --token                             only print a token, for tools such as VS Code
 
 Needs CLIENT_SECRET, a client secret of the Entra app kong-api. It asks if that is not set.
 """
@@ -79,6 +80,9 @@ def main():
     region = options.pop() if options and options[-1] in ("east", "west") else None
     if not options:
         sys.exit(__doc__.strip())
+    if options == ["--token"]:
+        print(get_token())
+        return
     server, *rest = options
     session = Session(f"{GATEWAYS[region]}/mcp/{server}", get_token())
     started = session.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},

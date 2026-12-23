@@ -19,3 +19,5 @@ endpoints*.env
 !certs/data-plane.crt
 
 .DS_Store
+
+__pycache__/

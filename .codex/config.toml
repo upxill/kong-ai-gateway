@@ -1,0 +1,12 @@
+# MCP servers for Codex. The token comes from the environment, see README.
+[mcp_servers.kong-deepwiki]
+url = "http://localhost:8000/mcp/deepwiki"
+bearer_token_env_var = "KONG_TOKEN"
+
+[mcp_servers.kong-microsoft-learn]
+url = "http://localhost:8000/mcp/microsoft-learn"
+bearer_token_env_var = "KONG_TOKEN"
+
+[mcp_servers.kong-everything]
+url = "http://localhost:8000/mcp/everything"
+bearer_token_env_var = "KONG_TOKEN"
