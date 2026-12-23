@@ -81,14 +81,26 @@ for model in models:
 
 for provider in of_type("model_provider"):
     _, details = filled(provider)
-    basic = ((details.get("config") or {}).get("auth") or {}).get("basic") or {}
-    for item in (basic.get("headers") or []) + (basic.get("params") or []):
-        if item.get("value") and not str(item["value"]).startswith("{vault://"):
-            key_problems.append(f"Provider {details.get('name')} has its key in the plan")
+    auth = (details.get("config") or {}).get("auth") or {}
+    auth = auth.get("basic") or auth  # some provider types have an extra level
+    values = [str(item.get("value") or "") for item in (auth.get("headers") or []) + (auth.get("params") or [])]
+    if not any(values):
+        key_problems.append(f"Provider {details.get('name')} has no key")
+    if any(value and not value.startswith("{vault://") for value in values):
+        key_problems.append(f"Provider {details.get('name')} has its key in the plan")
 
+token_policies = {
+    policy.get("name") for policy in of_type("policy")
+    if policy.get("type") == "request-transformer" and policy.get("enabled") is not False
+    and "authorization" in str((json.loads(policy.get("config") or "{}").get("remove") or {}).get("headers")).lower()
+}
 servers = [item.get("passthrough_listener") or {} for item in of_type("mcp_server")]
 groups = {item.get("name") for item in of_type("consumer_group")}
 mcp_problems = []
+token_problems = [
+    f"{item.get('name')} passes the caller's token on" for item in models + servers
+    if not token_policies & set(item.get("policies") or [])
+]
 for server in servers:
     name = server.get("name", "of another type, which these rules do not cover")
     access = (server.get("access") or {}).get("consumer") or {}
@@ -111,6 +123,7 @@ if not models:
 report(login_problems, "Every model requires an Entra ID login from a registered app")
 report(limit_problems, f"Every model is limited to {MAX_TOKENS} tokens or less per answer")
 report(provider_problems, f"Only allowed providers: {', '.join([*ALLOWED_BUILT_IN.values(), *ALLOWED_HOSTS.values()])}")
-report(key_problems, "No provider key is in the plan")
+report(key_problems, "Every provider has a key, and only as a reference")
+report(token_problems, "Callers' tokens stay inside the gateway")
 if servers:
     report(mcp_problems, f"All {len(servers)} MCP servers need a login, block unlisted tools, and have a limit and a log")

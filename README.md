@@ -48,6 +48,7 @@ Both regions have the same entities, each in its own control plane.
 | Consumer group | `nobody` | Has no members. Only this group may use unlisted tools, so nobody can. | Consumer group |
 | Auth strategy | `entra-id` | Validates Entra ID tokens (OpenID Connect) | `openid-connect` plugin |
 | Consumer | `kong-api` | An Entra app that may call. `custom_id` is its client ID | Consumer |
+| Policy | `remove-caller-token` | Takes the caller's token off the request before it leaves the gateway | `request-transformer` plugin |
 | Vault | `environment` | Lets the gateways read secrets from their own `AI_` variables | None |
 | Data plane certificate | `local-data-plane` | Lets the gateway connect to Konnect | Same |
 
@@ -368,7 +369,8 @@ be approved. Pull requests run the same checks, except the last one:
 | Every model has a limit of 4,096 tokens or less per answer | Unexpected cost |
 | Models call only allowed providers, over HTTPS | Sending questions to an unknown company |
 | Every MCP server needs a login, blocks unlisted tools, and has a limit and a log | A tool that anyone can use, or use without a trace |
-| No provider key is in the plan | A key in the state or in an issue |
+| Every provider has a key, and only as a reference to the vault | A model that cannot answer, or a key in the state or in an issue |
+| Every model and MCP server removes the caller's token | Another company receiving a token for this gateway |
 | East already has this version, for a plan for west | A change that was never tried |
 
 To allow a new provider or a higher limit, change the rules in `ci/check_plan.py` in the same pull request.
@@ -423,6 +425,7 @@ answering with the setup they have.
 | `Saved plan is stale` | The plan was already applied, or the state changed since | Run `plan` again |
 | `Required plugins are not installed` on GitHub | The lock file has no fingerprint of the provider for Linux | See the command below |
 | `400`, `401` or `403` with an error from a provider | That provider's key is missing, wrong or restricted. The Groq and NVIDIA values must start with `Bearer `. | Check `.env.gateway`, then recreate the gateways |
+| `401`, `Invalid issuer` from NVIDIA | NVIDIA received the caller's Entra ID token instead of its own key | The provider needs its key under `auth.headers`, and the model needs the policy `remove-caller-token` |
 | `410`, "reached its end of life" | The provider has retired the model | Pick another from the provider's model list, test it, and change `real_model` in `terraform/main.tf`. Callers change nothing. |
 | `429` | The provider's limit is used up | Wait, or use a paid tier |
 | Answer cut short, `finish_reason: length` | It reached `max_tokens`, which includes thinking | Raise `max_tokens` in `terraform/main.tf` |
