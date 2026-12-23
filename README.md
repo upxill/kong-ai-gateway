@@ -1,9 +1,9 @@
-# Kong AI Gateway: active-active in front of Gemini and Groq
+# Kong AI Gateway: active-active in front of Gemini, Groq and NVIDIA
 
 Reference implementation of Kong AI Gateway 2.x. Konnect hosts the control planes, one per
 region. Two self-managed gateways, east and west, run in Docker behind an HAProxy load balancer. Apps send a
-token from Microsoft Entra ID, and choose a model by its address: `/gemini/v1` or `/groq/v1`. The gateway
-finds the real model behind it, and holds the providers' keys.
+token from Microsoft Entra ID, and choose a model by its address: `/gemini/v1`, `/groq/v1` or `/nvidia/v1`.
+The gateway finds the real model behind it, and holds the providers' keys.
 
 Terraform manages everything in Konnect, through GitHub Actions. Docker Compose runs the gateways.
 
@@ -25,7 +25,7 @@ project, but shares its Entra ID app.
 
 ## 1. Architecture
 
-![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares questions between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls Google Gemini or Groq, whichever model the app chose.](docs/architecture.svg)
+![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares questions between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls Google Gemini, Groq or NVIDIA, whichever model the app chose.](docs/architecture.svg)
 
 | Component | Role | Production equivalent |
 |---|---|---|
@@ -33,7 +33,7 @@ project, but shares its Entra ID app.
 | `ai-east`, `ai-west` | Authentication, model mapping, provider credentials, proxying | One Kubernetes cluster per region |
 | `ai-lb` (HAProxy) | Health checks, round robin, failover | Azure Front Door |
 | Entra ID | Issues access tokens (OAuth 2.0 client credentials) | Same |
-| Gemini, Groq | Answer the questions. The caller chooses. | Same |
+| Gemini, Groq, NVIDIA | Answer the questions. The caller chooses. | Same |
 
 ### Entities
 
@@ -41,8 +41,8 @@ Both regions have the same entities, each in its own control plane.
 
 | Entity | Name | Purpose | API gateway counterpart |
 |---|---|---|---|
-| Model provider | `gemini`, `groq` | Where the model runs, and the key for it | Service |
-| Model | `gemini`, `groq`, `chat` | The models apps choose from, each with its own address | Route |
+| Model provider | `gemini`, `groq`, `nvidia` | Where the model runs, and the key for it | Service |
+| Model | `gemini`, `groq`, `nvidia`, `chat` | The models apps choose from, each with its own address | Route |
 | Auth strategy | `entra-id` | Validates Entra ID tokens (OpenID Connect) | `openid-connect` plugin |
 | Consumer | `kong-api` | An Entra app that may call. `custom_id` is its client ID | Consumer |
 | Vault | `environment` | Lets the gateways read secrets from their own `AI_` variables | None |
@@ -56,6 +56,7 @@ Each model has its own address, and the caller chooses one:
 |---|---|---|---|
 | `/gemini/v1/chat/completions` | `gemini` | `gemini-4-hydrogen` | Google Gemini |
 | `/groq/v1/chat/completions` | `groq` | `openai/gpt-oss-120b` | Groq, through its OpenAI-compatible API |
+| `/nvidia/v1/chat/completions` | `nvidia` | `deepseek-ai/deepseek-v4-flash-0731` | NVIDIA, through its OpenAI-compatible API |
 | `/v1/chat/completions` | `chat` | `gemini-4-hydrogen` | Google Gemini. The default, kept for existing callers. |
 
 The address and the `model` field must belong together: `groq` at `/gemini/v1` is refused. Apps never see the
@@ -88,7 +89,7 @@ real model, so it can change without changing any app.
 | `ci/deploy.sh`, `ci/approval.sh`, `ci/check_secrets.py` | The steps behind the workflows | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes |
 | `endpoints.east.env`, `endpoints.west.env` | Konnect addresses, written by Terraform | No |
-| `.env.gateway` | **Secret.** The Gemini and Groq keys | No |
+| `.env.gateway` | **Secret.** The provider keys: Gemini, Groq and NVIDIA | No |
 | `certs/data-plane.crt` | Public certificate. Terraform uploads it. | Yes |
 | `certs/data-plane.key` | **Secret.** The private key | No |
 
@@ -101,6 +102,7 @@ text. The state is in Git, so no key may pass through Terraform.
 |---|---|---|---|
 | Gemini key | The gateways, to call Google | `.env.gateway` | Only a reference: `{vault://environment/gemini-api-key}` |
 | Groq key | The gateways, to call Groq | `.env.gateway`, as `Bearer <key>` | Only a reference: `{vault://environment/groq-auth}` |
+| NVIDIA key | The gateways, to call NVIDIA | `.env.gateway`, as `Bearer <key>` | Only a reference: `{vault://environment/nvidia-auth}` |
 | Client secret | Apps, to get a token | Entra ID and the app. The gateway never sees it. | No |
 | Data plane private key | Both gateways, to connect to Konnect | `certs/data-plane.key` | No, only the public certificate |
 | Konnect token | Terraform | The GitHub secret `KONNECT_TOKEN`, or your terminal session | No |
@@ -110,8 +112,8 @@ text. The state is in Git, so no key may pass through Terraform.
 This creates everything from nothing. If the gateways already exist in Konnect, see
 [Working from a fresh copy](#working-from-a-fresh-copy) instead.
 
-**Prerequisites:** Docker Desktop, Terraform 1.7 or later, a Konnect account and token, a Gemini API key
-and a Groq API key.
+**Prerequisites:** Docker Desktop, Terraform 1.7 or later, a Konnect account and token, and API keys
+for Gemini, Groq and NVIDIA.
 
 ```bash
 # 1. Certificate for the connection to Konnect
@@ -124,7 +126,9 @@ chmod 640 certs/data-plane.key
 read -s "KEY?Gemini key: "; echo
 (umask 077; printf 'AI_GEMINI_API_KEY=%s\n' "$KEY" > .env.gateway)
 read -s "KEY?Groq key: "; echo
-printf 'AI_GROQ_AUTH=Bearer %s\n' "$KEY" >> .env.gateway; unset KEY
+printf 'AI_GROQ_AUTH=Bearer %s\n' "$KEY" >> .env.gateway
+read -s "KEY?NVIDIA key: "; echo
+printf 'AI_NVIDIA_AUTH=Bearer %s\n' "$KEY" >> .env.gateway; unset KEY
 
 # 3. Konnect
 read -s "KONNECT_TOKEN?Konnect token: "; export KONNECT_TOKEN; echo
@@ -157,7 +161,7 @@ bash test.sh "Say hello"
 | 4 | `docker compose start east`, wait 20 seconds, then `test.sh` twice | East answers again |
 | 5 | The request below, without a token | `401` |
 | 6 | A token from an app that is not a consumer, such as `reports-app` | Refused |
-| 7 | `bash test.sh "Say hello" gemini`, then `groq` | `200`, with the real model in the `model` field of the answer |
+| 7 | `bash test.sh "Say hello" gemini`, then `groq` and `nvidia` | `200`, with the real model in the `model` field of the answer |
 | 8 | `bash test.sh "Say hello" groq east`, then `groq west` | `200` from that region, without the load balancer |
 | 9 | **Checks** on a pull request without changes to `terraform/` | No changes, for both regions |
 
@@ -360,7 +364,7 @@ answering with the setup they have.
 | `The files or the state changed after this plan was made` | Another change or deployment came in between, or the plan was already applied | Run **Deploy to Konnect** again and review the new plan |
 | `Saved plan is stale` | The plan was already applied, or the state changed since | Run `plan` again |
 | `Required plugins are not installed` on GitHub | The lock file has no fingerprint of the provider for Linux | See the command below |
-| `400`, `401` or `403` with an error from Google or Groq | That provider's key is missing, wrong or restricted. The Groq value must start with `Bearer `. | Check `.env.gateway`, then recreate the gateways |
+| `400`, `401` or `403` with an error from a provider | That provider's key is missing, wrong or restricted. The Groq and NVIDIA values must start with `Bearer `. | Check `.env.gateway`, then recreate the gateways |
 | `429` | The provider's limit is used up | Wait, or use a paid tier |
 | Answer cut short, `finish_reason: length` | It reached `max_tokens`, which includes thinking | Raise `max_tokens` in `terraform/main.tf` |
 | Connection refused, `ECONNREFUSED` | The load balancer is not running, or Postman runs in a browser without its desktop agent | `docker compose up -d`, or use the Postman app |
@@ -394,6 +398,7 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | No automatic switch between providers | When one is busy, its callers get an error | Add the other provider as a second target of `chat`, tried only if the first fails |
 | No token limit per app | One caller can use the whole budget | Limit tokens, with a counter shared by both regions |
 | No prompt checks | Any text is sent to the chosen provider | Add a prompt guard and personal data removal |
+| NVIDIA marks its hosted DeepSeek model as deprecated | It can stop answering | Choose another model from its catalog and change `real_model` under `nvidia` |
 | No scope or role check | Any registered caller can use every model | Define app roles and set `roles_required` |
 | Plain HTTP on `localhost` | Tokens travel unencrypted. Acceptable on one machine only. | Add TLS to the load balancer |
 | The pipeline does not test the live gateway | It checks the setup, not the answers | Run `test.sh` after a deployment, or host the gateways where GitHub can reach them |

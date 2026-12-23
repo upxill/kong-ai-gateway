@@ -84,7 +84,7 @@ resource "konnect_ai_gateway_model_provider" "gemini" {
   }
 }
 
-# Kong has no Groq type, but Groq uses the OpenAI format. Its address is set on the model below.
+# Kong has no Groq or NVIDIA type, but both use the OpenAI format. Their addresses are set on the models below.
 resource "konnect_ai_gateway_model_provider" "groq" {
   gateway_id = konnect_ai_gateway.main.id
 
@@ -98,6 +98,26 @@ resource "konnect_ai_gateway_model_provider" "groq" {
             name = "Authorization"
             # Each gateway reads its variable AI_GROQ_AUTH, which holds "Bearer <key>"
             value = "{vault://${konnect_ai_gateway_vault.environment.env.name}/groq-auth}"
+          }]
+        }
+      }
+    }
+  }
+}
+
+resource "konnect_ai_gateway_model_provider" "nvidia" {
+  gateway_id = konnect_ai_gateway.main.id
+
+  openai = {
+    name         = "nvidia"
+    display_name = "NVIDIA"
+    config = {
+      auth = {
+        basic = {
+          headers = [{
+            name = "Authorization"
+            # Each gateway reads its variable AI_NVIDIA_AUTH, which holds "Bearer <key>"
+            value = "{vault://${konnect_ai_gateway_vault.environment.env.name}/nvidia-auth}"
           }]
         }
       }
@@ -159,6 +179,7 @@ resource "konnect_ai_gateway_consumer" "caller" {
 # Each model has its own address and name, and the caller picks one:
 #   /gemini/v1  gemini
 #   /groq/v1    groq
+#   /nvidia/v1  nvidia
 #   /v1         chat, the default, which is Gemini
 # max_tokens is the most one answer may use, including the model's thinking.
 resource "konnect_ai_gateway_model" "chat" {
@@ -212,6 +233,16 @@ locals {
         openai = {
           max_tokens   = 4096
           upstream_url = "https://api.groq.com/openai/v1/chat/completions"
+        }
+      }
+    }
+    nvidia = {
+      real_model = "deepseek-ai/deepseek-v4-flash-0731"
+      provider   = konnect_ai_gateway_model_provider.nvidia.openai.name
+      config = {
+        openai = {
+          max_tokens   = 4096
+          upstream_url = "https://integrate.api.nvidia.com/v1/chat/completions"
         }
       }
     }
