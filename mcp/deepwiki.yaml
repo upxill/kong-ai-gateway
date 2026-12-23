@@ -1,0 +1,11 @@
+owner: polaganisrinivas@gmail.com
+description: DeepWiki, documentation for public GitHub projects
+url: https://mcp.deepwiki.com/mcp
+data: public
+limit_per_minute: 20
+callers: [kong-api]
+tools:
+  - name: read_wiki_structure
+    access: read
+  - name: read_wiki_contents
+    access: read
