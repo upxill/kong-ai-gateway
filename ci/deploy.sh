@@ -11,7 +11,12 @@ SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 tf() { terraform -chdir=terraform "$@"; }
 
-fail() { echo "::error::$1"; exit 1; }
+# The reason is also kept for the approval issue
+fail() {
+  echo "::error::$1"
+  [ ! -d proposal ] || echo "$1" > proposal/error
+  exit 1
+}
 
 choose_regions() {
   case "${1:-}" in
@@ -51,7 +56,7 @@ make_plans() {
     list="$(changes delete)"
     if [ -n "$list" ]; then
       echo "::warning::In $region, this deletes or replaces: ${list//$'\n'/, }"
-      echo "**Warning:** in $region, this deletes or replaces something. Approving it needs \`allow_deletes\`." >> "$SUMMARY"
+      echo "**Warning:** in $region, this deletes or replaces something. Approving it needs the comment \`approve deletes\`." >> "$SUMMARY"
     fi
   done
 }
@@ -96,12 +101,11 @@ case "${1:-}" in
     for region in $REGIONS; do
       export TF_WORKSPACE="$region"
       cp "terraform/$region.tfplan" proposal/
+      tf show -no-color "$region.tfplan" > "proposal/$region.txt"
       changes > "proposal/$region.changes"
     done
     if [ -s proposal/east.changes ] || [ -s proposal/west.changes ]; then
-      message="Nothing has been changed yet. To approve this plan, start **Approve and apply** with plan number \`${GITHUB_RUN_ID:-}\`"
-      echo "$message" >> "$SUMMARY"
-      echo "::notice::To approve this plan: gh workflow run approve.yml -f plan=${GITHUB_RUN_ID:-}"
+      echo "Nothing has been changed yet"
     else
       echo "Konnect already matches the files. There is nothing to approve." | tee -a "$SUMMARY"
     fi
@@ -112,7 +116,7 @@ case "${1:-}" in
     git diff --quiet "$(cat proposal/commit)" HEAD -- terraform certs ||
       fail "The files or the state changed after this plan was made. Run Deploy to Konnect again and review the new plan."
     if [ "${ALLOW_DELETES:-false}" != true ] && grep -hq delete proposal/*.changes; then
-      fail "Stopped, and nothing was changed. This plan deletes or replaces something. To accept that, approve it with allow_deletes."
+      fail "Stopped, and nothing was changed. This plan deletes or replaces something. To accept that, comment: approve deletes"
     fi
     prepare
     # One after the other, so a failure in the first region never reaches the second
