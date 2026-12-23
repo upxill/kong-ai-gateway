@@ -1,9 +1,9 @@
 name: Deploy to Konnect
 run-name: Plan for ${{ inputs.region }}
 
-# Step 1 of 2. Started by hand: Actions > Deploy to Konnect > Run workflow
-# Shows what would change and saves that plan. Changes nothing in Konnect.
-# Step 2 is the workflow "Approve and apply".
+# Started by hand: Actions > Deploy to Konnect > Run workflow
+# Shows what would change and opens an issue that asks for approval. Changes nothing in Konnect.
+# A comment in that issue starts the workflow "Approve and apply".
 on:
   workflow_dispatch:
     inputs:
@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  issues: write # to ask for approval
 
 env:
   TF_IN_AUTOMATION: "true"
@@ -47,3 +48,9 @@ jobs:
           path: proposal
           retention-days: 3
           if-no-files-found: error
+
+      - name: Ask for approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash ci/approval.sh ask

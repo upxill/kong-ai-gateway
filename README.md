@@ -83,9 +83,9 @@ real model, so it can change without changing any app.
 | `haproxy.cfg` | Load balancing and health checks | Yes |
 | `test.sh` | Gets a token and asks a test question | Yes |
 | `.github/workflows/checks.yml` | Validates every pull request and shows its plan | Yes |
-| `.github/workflows/deploy.yml` | Step 1 of a deployment: makes a plan to review | Yes |
-| `.github/workflows/approve.yml` | Step 2: applies the approved plan to Konnect | Yes |
-| `ci/deploy.sh`, `ci/check_secrets.py` | The steps behind the workflows | Yes |
+| `.github/workflows/deploy.yml` | Makes a plan and opens an issue that asks for approval | Yes |
+| `.github/workflows/approve.yml` | Applies the plan when someone approves it in the issue | Yes |
+| `ci/deploy.sh`, `ci/approval.sh`, `ci/check_secrets.py` | The steps behind the workflows | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes |
 | `endpoints.east.env`, `endpoints.west.env` | Konnect addresses, written by Terraform | No |
 | `.env.gateway` | **Secret.** The Gemini and Groq keys | No |
@@ -274,33 +274,41 @@ Changes to `terraform/` go through GitHub. The only secret it needs is `KONNECT_
 1. Make the change on a branch and open a pull request.
 2. **Checks** validates the files, looks for leaked keys, and shows the plan of each region on the run's summary page.
 3. Review the plan. Merge only when all three checks have passed: one for the files, and one plan per region.
-4. **Plan:** start **Actions > Deploy to Konnect > Run workflow** and choose a region. It shows what would
-   change and gives the plan a number. Nothing changes in Konnect yet.
+4. **Plan:** start **Actions > Deploy to Konnect > Run workflow** and choose a region. It opens an issue with
+   the plan, assigned to whoever started it. Nothing changes in Konnect yet.
 
    | Region | What it plans |
    |---|---|
    | `east` | East only. After applying, test it with `bash test.sh "Say hello" groq east`. |
    | `west` | West only. Do this once east is fine. |
-   | `both` | Both in one run. When applied, west starts only if east succeeded. |
+   | `both` | Both in one plan. When applied, west starts only if east succeeded. |
 
-5. **Approve:** read the plan. If it is right, start **Approve and apply** with the plan number. It applies
-   exactly that plan and commits the new state to `main`, with the name of the approver.
+5. **Decide:** read the plan in the issue and answer with one of these comments:
+
+   | Comment | What happens |
+   |---|---|
+   | `approve` | Applies exactly that plan, commits the new state to `main`, and closes the issue |
+   | `approve deletes` | The same, for a plan that deletes or replaces something |
+   | `reject` | Closes the issue and changes nothing |
+
+   The result is written in the issue, so it keeps a record of who decided what. Other comments are ignored,
+   so the plan can be discussed there.
+
 6. Run `git pull` before the next change, to get the new state.
-
-To reject a plan, do nothing. It expires after 3 days.
 
 The same from the terminal:
 
 ```bash
 gh workflow run deploy.yml -f region=east          # or west, or both
 gh run watch
-gh run view --web                                  # read the plan and note its number
-gh workflow run approve.yml -f plan=PLAN_NUMBER
+gh issue list --label konnect-plan
+gh issue view ISSUE_NUMBER
+gh issue comment ISSUE_NUMBER --body approve
 gh run watch
 git pull
 ```
 
-If a check or deployment fails, `gh run view --log-failed | tail -40` shows the error.
+A plan expires after 3 days. If a check or deployment fails, `gh run view --log-failed | tail -40` shows the error.
 
 Until west is deployed too, the regions differ, and the load balancer can send a caller to either one.
 Pull requests show what is still waiting for each region.
@@ -309,8 +317,9 @@ Pull requests show what is still waiting for each region.
 |---|---|
 | Nothing is applied without an approved plan | Someone has read the changes first |
 | A plan is refused if the files or the state changed after it was made, and works only once | What is applied is what was reviewed |
-| A plan that deletes or replaces something also needs `allow_deletes` on approval | An edit should not remove something by surprise |
-| With `allow_deletes`, the models move first and the old item is deleted after | Otherwise the model would still use what is being deleted |
+| Only people with write access can decide | Others may comment, but not deploy |
+| A plan that deletes or replaces something needs `approve deletes` | An edit should not remove something by surprise |
+| When something is deleted, the models move first and the old item is deleted after | Otherwise the model would still use what is being deleted |
 | It stops if a state file is missing | Terraform would create a second AI Gateway |
 | One deployment at a time | State in Git has no lock |
 | The state is committed even if the apply fails partway | Terraform must know what it already created |
@@ -330,7 +339,7 @@ unset TF_WORKSPACE
 Each saved plan works once. To replace something the model uses, such as the login, first run both
 commands with `-target=konnect_ai_gateway_model.chat -target=konnect_ai_gateway_model.by_name` added to the plan, then run them again without it.
 
-The certificate is valid for 365 days. To replace it, run build step 1, deploy `both` and approve it with `allow_deletes`,
+The certificate is valid for 365 days. To replace it, run build step 1, deploy `both` with the comment `approve deletes`,
 then `docker compose up -d --force-recreate`. The gateways disconnect from Konnect in between, but keep
 answering with the setup they have.
 
@@ -371,7 +380,7 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | AI Gateway 2.x, not AI plugins on the API gateway | Providers and models are separate entities, and the API gateway is unaffected | decK does not manage it in Konnect |
 | Terraform for Konnect | Changes are reviewed as a plan, and removed items are deleted | Its state must be protected and kept current |
 | One address per model, chosen by the caller | Each app decides on quality, speed and cost | The caller must handle a busy provider |
-| Approval as a separate workflow | GitHub's own approval step needs a public repository or an Enterprise plan | Anyone who can write to the repository can approve, including the author |
+| Approval in an issue | GitHub's own approval step needs a public repository or an Enterprise plan | Anyone who can write to the repository can approve, including the author |
 | Docker Compose for the gateways | Keeps the provider keys out of the Terraform state | Two tools to run |
 | One control plane per region | A change reaches one region at a time, so a bad one can be caught in east | Two deployments, and the regions can differ in between |
 | Entra ID tokens, not API keys | Short-lived, managed centrally, and no caller secret in the gateway | Callers must request tokens |

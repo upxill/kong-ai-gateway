@@ -1,81 +1,82 @@
 name: Approve and apply
-run-name: Plan ${{ inputs.plan }} approved by ${{ github.actor }}
+run-name: Decision by ${{ github.actor }} in issue ${{ github.event.issue.number }}
 
-# Step 2 of 2. Starting this workflow is the approval, so read the plan first.
-# Applies exactly the plan of that "Deploy to Konnect" run, then commits the new state to main.
+# Started by a comment in an issue that "Deploy to Konnect" opened:
+#   approve            apply exactly the plan in that issue, then commit the new state to main
+#   approve deletes    the same, for a plan that deletes or replaces something
+#   reject             close the issue and change nothing
 on:
-  workflow_dispatch:
-    inputs:
-      plan:
-        description: Plan number, from the summary of the Deploy to Konnect run
-        required: true
-      allow_deletes:
-        description: I accept that this plan deletes or replaces things in Konnect
-        type: boolean
-        default: false
+  issue_comment:
+    types: [created]
 
 permissions:
   actions: read # to fetch the plan
   contents: write # to commit the state
-
-# One deployment at a time. The state in Git has no lock of its own.
-concurrency:
-  group: konnect-deploy
-  cancel-in-progress: false
+  issues: write # to answer in the issue
 
 env:
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
 
 jobs:
-  apply:
-    name: Apply the approved plan
-    if: github.ref == 'refs/heads/main'
+  decide:
+    name: Decide and apply
+    # Only open issues that the pipeline itself created
+    if: >-
+      !github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      github.event.issue.user.login == 'github-actions[bot]' &&
+      github.event.comment.user.type == 'User' &&
+      contains(github.event.issue.labels.*.name, 'konnect-plan')
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # One deployment at a time. The state in Git has no lock of its own.
+    concurrency:
+      group: konnect-deploy
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE: ${{ github.event.issue.number }}
     steps:
       - uses: actions/checkout@v5
         with:
           ref: main # the newest state, even if this run waited for another one
           fetch-depth: 0 # to compare with the commit that was planned
+
+      - name: Read the decision
+        id: decision
+        env:
+          COMMENT: ${{ github.event.comment.body }}
+        run: bash ci/approval.sh decide
+
       - uses: hashicorp/setup-terraform@v3
+        if: steps.decision.outputs.decision == 'approve'
         with:
           terraform_version: "1.17.3"
           terraform_wrapper: false
 
-      - name: The number belongs to a finished plan of main
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PLAN: ${{ inputs.plan }}
-        run: |
-          case "$PLAN" in
-            ""|*[!0-9]*) echo "::error::The plan must be a number, such as 12345678901"; exit 1 ;;
-          esac
-          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PLAN" --jq '"\(.path) \(.head_branch) \(.conclusion)"')" ||
-            { echo "::error::There is no run $PLAN"; exit 1; }
-          if [ "$run" != ".github/workflows/deploy.yml main success" ]; then
-            echo "::error::Run $PLAN is not a finished Deploy to Konnect plan of main ($run)"
-            exit 1
-          fi
-
-      - name: Fetch the plan
+      - name: Fetch the approved plan
+        if: steps.decision.outputs.decision == 'approve'
         uses: actions/download-artifact@v4
         with:
           name: proposal
           path: proposal
-          run-id: ${{ inputs.plan }}
+          run-id: ${{ steps.decision.outputs.plan }}
           github-token: ${{ github.token }}
 
       - name: Apply
+        id: apply
+        if: steps.decision.outputs.decision == 'approve'
         env:
           KONNECT_TOKEN: ${{ secrets.KONNECT_TOKEN }}
-          ALLOW_DELETES: ${{ inputs.allow_deletes }}
+          ALLOW_DELETES: ${{ steps.decision.outputs.deletes }}
         run: bash ci/deploy.sh apply
 
       # These run even if the apply failed partway, so the state is never lost
       - name: Commit the state
         id: commit
-        if: always()
+        if: always() && steps.decision.outputs.decision == 'approve'
         run: bash ci/deploy.sh save-state
 
       - name: Keep a copy if the commit failed
@@ -85,3 +86,9 @@ jobs:
           name: terraform-state
           path: terraform/terraform.tfstate.d
           retention-days: 7
+
+      - name: Write the result in the issue
+        if: always() && steps.decision.outputs.decision == 'approve'
+        env:
+          RESULT: ${{ job.status }}
+        run: bash ci/approval.sh finish
