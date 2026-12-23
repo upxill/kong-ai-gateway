@@ -50,6 +50,7 @@ services:
     container_name: mcp-everything
     command: npx -y @modelcontextprotocol/server-everything@2.5.0 streamableHttp
     environment:
+      HOST: 0.0.0.0  # lets the gateways reach it. The default is this container only.
       PORT: "3001"
 
   lb:
