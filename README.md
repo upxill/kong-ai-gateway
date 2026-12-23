@@ -61,10 +61,10 @@ Both regions have the same entities, each in its own control plane.
 | MCP server | `everything`, `microsoft-learn`, `deepwiki` | Tools of app teams, each server with its own address | Route |
 | Agent | `hello`, `agent-tools` | A2A agents of app teams, each with its own address | Route |
 | Policy | `limit-20-per-minute` and others | The limits of the agents, one policy for each number in use | `rate-limiting` plugin |
-| Consumer group | `app-kong-api` | One per app. Models and agents allow apps by group. | Consumer group |
+| Consumer group | `app-kong-api`, `app-reports-app` | One per app. Models and agents allow apps by group. | Consumer group |
 | Consumer group | `nobody` | Has no members. Only this group may use unlisted tools, so nobody can. | Consumer group |
 | Auth strategy | `entra-id` | Validates Entra ID tokens (OpenID Connect) | `openid-connect` plugin |
-| Consumer | `kong-api` | An Entra app that may call. `custom_id` is its client ID | Consumer |
+| Consumer | `kong-api`, `reports-app` | An Entra app that may call. `custom_id` is its client ID | Consumer |
 | Policy | `remove-caller-token` | Takes the caller's token off the request before it leaves the gateway | `request-transformer` plugin |
 | Vault | `environment` | Lets the gateways read secrets from their own `AI_` variables | None |
 | Data plane certificate | `local-data-plane` | Lets the gateway connect to Konnect | Same |
@@ -142,6 +142,7 @@ For an agent, it checks that the app may use the agent, instead of a tool.
 | `mcp/` | One file per MCP server. `_template.yaml` is the form for app teams. | Yes |
 | `terraform/agents.tf` | Turns the files in `agents/` into agents with their limits, and holds the rules for them | Yes |
 | `agents/` | One file per agent. `_template.yaml` is the form for app teams. | Yes |
+| `test-access.sh` | Checks that an app without access is kept out | Yes |
 | `test-agent.py` | Shows the card of an agent and sends it a task through the gateway | Yes |
 | `.mcp.json`, `.codex/config.toml` | The MCP servers for VS Code, Claude Code and Codex. No secrets. | Yes |
 | `test-mcp.py` | Lists and uses the tools of an MCP server through the gateway | Yes |
@@ -227,7 +228,7 @@ bash test.sh "Say hello"
 | 3 | `docker compose stop east`, then `test.sh` | `200` from west |
 | 4 | `docker compose start east`, wait 20 seconds, then `test.sh` twice | East answers again |
 | 5 | The request below, without a token | `401` |
-| 6 | A token from an app that is not a consumer, such as `reports-app` | Refused |
+| 6 | `bash test-access.sh`, then `bash test-access.sh west` | `PASS` on every line: an app that no file names gets only `chat` |
 | 7 | `bash test.sh "Say hello" gemini`, then `groq` and `nvidia` | `200`, with the real model in the `model` field of the answer |
 | 8 | `bash test.sh "Say hello" groq east`, then `groq west` | `200` from that region, without the load balancer |
 | 9 | `bash test.sh "Say hello" groq-20b` | `200`, with `openai/gpt-oss-20b` in the `model` field |
@@ -754,6 +755,7 @@ an agent, delete its file and approve the same way.
    ```hcl
    callers = {
      kong-api    = "f23750c7-ecd1-4ab7-b9cd-18b340dd67eb"
+     reports-app = "6763401a-61a3-4ab9-8157-e03daa93a9a4"
      support-app = "ITS-CLIENT-ID"
    }
    ```
@@ -762,6 +764,7 @@ an agent, delete its file and approve the same way.
 3. Open a pull request and deploy.
 
 A registered app can use the default model `chat` straight away, and nothing else until a file names it.
+`reports-app` is registered this way on purpose, and `bash test-access.sh` uses it to check that this holds.
 
 To remove an app, take its name out of all files and out of `callers`, and approve with `approve east deletes`.
 

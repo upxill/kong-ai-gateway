@@ -96,7 +96,7 @@ def main():
         tools = session.send("tools/list").get("result", {}).get("tools", [])
         print(f"{len(tools)} tool(s) you may use at /mcp/{server}")
         for tool in tools:
-            print(f"  {tool['name']}: {(tool.get('description') or '').strip().splitlines()[0][:90]}")
+            print(f"  {tool['name']}: {' '.join((tool.get('description') or '').split())[:90]}")
         return
     tool, *pairs = rest
     arguments = {}
