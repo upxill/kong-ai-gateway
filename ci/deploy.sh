@@ -41,10 +41,10 @@ for change in json.load(sys.stdin).get("resource_changes", []):
 
 apply_region() {
   if [ -n "$(deletes)" ]; then
-    # Move the model to its new login or provider before the old one is deleted
-    make_plan -target=konnect_ai_gateway_model.chat
+    # Move the models to their new login or provider before the old one is deleted
+    make_plan -target=konnect_ai_gateway_model.chat -target=konnect_ai_gateway_model.by_name
     if [ -n "$(deletes)" ]; then
-      echo "::error::The model in $TF_WORKSPACE itself would be replaced. Apply this one by hand."
+      echo "::error::A model in $TF_WORKSPACE itself would be replaced. Apply this one by hand."
       exit 1
     fi
     tf apply "$TF_WORKSPACE.tfplan"

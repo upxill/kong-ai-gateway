@@ -1,9 +1,9 @@
-# Kong AI Gateway: active-active in front of Google Gemini
+# Kong AI Gateway: active-active in front of Gemini and Groq
 
 Reference implementation of Kong AI Gateway 2.x. Konnect hosts the control planes, one per
-region. Two self-managed gateways, east and west, run in Docker behind an HAProxy load balancer. Apps call one address with
-a token from Microsoft Entra ID, and ask for a model called `chat`. The gateway decides which real model
-answers, and holds the provider's key.
+region. Two self-managed gateways, east and west, run in Docker behind an HAProxy load balancer. Apps send a
+token from Microsoft Entra ID, and choose a model by its address: `/gemini/v1` or `/groq/v1`. The gateway
+finds the real model behind it, and holds the providers' keys.
 
 Terraform manages everything in Konnect, through GitHub Actions. Docker Compose runs the gateways.
 
@@ -25,7 +25,7 @@ project, but shares its Entra ID app.
 
 ## 1. Architecture
 
-![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares questions between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and call Google Gemini.](docs/architecture.svg)
+![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares questions between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls Google Gemini or Groq, whichever model the app chose.](docs/architecture.svg)
 
 | Component | Role | Production equivalent |
 |---|---|---|
@@ -33,7 +33,7 @@ project, but shares its Entra ID app.
 | `ai-east`, `ai-west` | Authentication, model mapping, provider credentials, proxying | One Kubernetes cluster per region |
 | `ai-lb` (HAProxy) | Health checks, round robin, failover | Azure Front Door |
 | Entra ID | Issues access tokens (OAuth 2.0 client credentials) | Same |
-| Gemini | Answers the questions | Two or more providers |
+| Gemini, Groq | Answer the questions. The caller chooses. | Same |
 
 ### Entities
 
@@ -41,25 +41,36 @@ Both regions have the same entities, each in its own control plane.
 
 | Entity | Name | Purpose | API gateway counterpart |
 |---|---|---|---|
-| Model provider | `gemini` | Where the model runs, and the key for it | Service |
-| Model | `chat` | The name apps ask for. Maps to `gemini-4-hydrogen` | Route |
+| Model provider | `gemini`, `groq` | Where the model runs, and the key for it | Service |
+| Model | `gemini`, `groq`, `chat` | The models apps choose from, each with its own address | Route |
 | Auth strategy | `entra-id` | Validates Entra ID tokens (OpenID Connect) | `openid-connect` plugin |
 | Consumer | `kong-api` | An Entra app that may call. `custom_id` is its client ID | Consumer |
 | Vault | `environment` | Lets the gateways read secrets from their own `AI_` variables | None |
 | Data plane certificate | `local-data-plane` | Lets the gateway connect to Konnect | Same |
 
-Apps depend only on the name `chat`. Changing the model or provider needs no change in any app.
+### Models
+
+Each model has its own address, and the caller chooses one:
+
+| Address | `"model"` in the request | Real model | Provider |
+|---|---|---|---|
+| `/gemini/v1/chat/completions` | `gemini` | `gemini-4-hydrogen` | Google Gemini |
+| `/groq/v1/chat/completions` | `groq` | `openai/gpt-oss-120b` | Groq, through its OpenAI-compatible API |
+| `/v1/chat/completions` | `chat` | `gemini-4-hydrogen` | Google Gemini. The default, kept for existing callers. |
+
+The address and the `model` field must belong together: `groq` at `/gemini/v1` is refused. Apps never see the
+real model, so it can change without changing any app.
 
 ## 2. Request lifecycle
 
 1. The app gets an access token from Entra ID with its client ID and secret.
-2. It sends `POST /v1/chat/completions` in the OpenAI format, with `"model": "chat"` and the token.
+2. It sends a `POST` request in the OpenAI format to the address of the model it wants, with the token.
 3. HAProxy picks a healthy region.
 4. The gateway checks the token's signature, issuer, expiry and audience, then matches its `azp` claim to
-   a consumer. If anything fails, the call is refused and nothing reaches Gemini.
-5. It removes the token, maps `chat` to `gemini-4-hydrogen`, and adds the Gemini key
+   a consumer. If anything fails, the call is refused and nothing reaches a provider.
+5. It removes the token, finds the real model behind the address, and adds that provider's key
    from its own environment.
-6. It converts Gemini's answer to the OpenAI format, including the token counts in `usage`.
+6. It converts the provider's answer to the OpenAI format, including the token counts in `usage`.
 7. HAProxy adds `X-Region` to show which region answered.
 
 ## 3. Files
@@ -76,7 +87,7 @@ Apps depend only on the name `chat`. Changing the model or provider needs no cha
 | `ci/deploy.sh`, `ci/check_secrets.py` | The steps behind both workflows | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes |
 | `endpoints.east.env`, `endpoints.west.env` | Konnect addresses, written by Terraform | No |
-| `.env.gateway` | **Secret.** The Gemini key | No |
+| `.env.gateway` | **Secret.** The Gemini and Groq keys | No |
 | `certs/data-plane.crt` | Public certificate. Terraform uploads it. | Yes |
 | `certs/data-plane.key` | **Secret.** The private key | No |
 
@@ -88,6 +99,7 @@ text. The state is in Git, so no key may pass through Terraform.
 | Credential | Used by | Stored in | In the Terraform state |
 |---|---|---|---|
 | Gemini key | The gateways, to call Google | `.env.gateway` | Only a reference: `{vault://environment/gemini-api-key}` |
+| Groq key | The gateways, to call Groq | `.env.gateway`, as `Bearer <key>` | Only a reference: `{vault://environment/groq-auth}` |
 | Client secret | Apps, to get a token | Entra ID and the app. The gateway never sees it. | No |
 | Data plane private key | Both gateways, to connect to Konnect | `certs/data-plane.key` | No, only the public certificate |
 | Konnect token | Terraform | The GitHub secret `KONNECT_TOKEN`, or your terminal session | No |
@@ -97,7 +109,8 @@ text. The state is in Git, so no key may pass through Terraform.
 This creates everything from nothing. If the gateways already exist in Konnect, see
 [Working from a fresh copy](#working-from-a-fresh-copy) instead.
 
-**Prerequisites:** Docker Desktop, Terraform 1.7 or later, a Konnect account and token, and a Gemini API key.
+**Prerequisites:** Docker Desktop, Terraform 1.7 or later, a Konnect account and token, a Gemini API key
+and a Groq API key.
 
 ```bash
 # 1. Certificate for the connection to Konnect
@@ -106,9 +119,11 @@ openssl req -new -x509 -nodes -newkey rsa:2048 -days 365 -subj "/CN=ai-gateway" 
   -keyout certs/data-plane.key -out certs/data-plane.crt
 chmod 640 certs/data-plane.key
 
-# 2. Gemini key, for the gateways only
+# 2. Provider keys, for the gateways only
 read -s "KEY?Gemini key: "; echo
-(umask 077; printf 'AI_GEMINI_API_KEY=%s\n' "$KEY" > .env.gateway); unset KEY
+(umask 077; printf 'AI_GEMINI_API_KEY=%s\n' "$KEY" > .env.gateway)
+read -s "KEY?Groq key: "; echo
+printf 'AI_GROQ_AUTH=Bearer %s\n' "$KEY" >> .env.gateway; unset KEY
 
 # 3. Konnect
 read -s "KONNECT_TOKEN?Konnect token: "; export KONNECT_TOKEN; echo
@@ -141,8 +156,9 @@ bash test.sh "Say hello"
 | 4 | `docker compose start east`, wait 20 seconds, then `test.sh` twice | East answers again |
 | 5 | The request below, without a token | `401` |
 | 6 | A token from an app that is not a consumer, such as `reports-app` | Refused |
-| 7 | `bash test.sh "Say hello" east`, then `west` | `200` from that region, without the load balancer |
-| 8 | **Checks** on a pull request without changes to `terraform/` | No changes, for both regions |
+| 7 | `bash test.sh "Say hello" gemini`, then `groq` | `200`, with the real model in the `model` field of the answer |
+| 8 | `bash test.sh "Say hello" groq east`, then `groq west` | `200` from that region, without the load balancer |
+| 9 | **Checks** on a pull request without changes to `terraform/` | No changes, for both regions |
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/v1/chat/completions \
@@ -198,7 +214,7 @@ Do not export the environment into this folder, because it can contain the secre
 
 ### Call it from code
 
-Any OpenAI-compatible client works with the base URL `http://localhost:8000/v1`, the model `chat`, and an
+Any OpenAI-compatible client works with a model's base URL, such as `http://localhost:8000/groq/v1`, its name, `groq`, and an
 access token as its API key. Such clients send the key as `Authorization: Bearer`.
 
 ## 6. Operations
@@ -206,8 +222,9 @@ access token as its API key. Such clients send the key as `Authorization: Bearer
 | Task | How |
 |---|---|
 | Change the setup | Edit `terraform/main.tf`, deploy east, test it, then deploy west. No restart is needed. |
-| Change the model | Edit `targets` under the model, then deploy |
-| Replace the Gemini key | Write a new `.env.gateway` (build step 2), then `docker compose up -d --force-recreate east`, test, and repeat for `west` |
+| Change the real model behind an address | Edit `local.models`, or `targets` for `chat`, in `terraform/main.tf`, then deploy |
+| Add a model | Add an entry to `local.models`. Its key becomes the name and the address. For a new provider, also add its key to `.env.gateway` and recreate the gateways first. |
+| Replace a provider key | Write a new `.env.gateway` (build step 2), then `docker compose up -d --no-deps --force-recreate east`, test, and repeat for `west` |
 | Let another app call | Add its name and client ID to `callers` in `terraform/main.tf`, then deploy |
 | Replace a client secret | In Entra ID. The gateway needs no change. |
 | Stop or start one region | `docker compose stop east`, `docker compose start east` |
@@ -301,7 +318,7 @@ unset TF_WORKSPACE
 ```
 
 Each saved plan works once. To replace something the model uses, such as the login, first run both
-commands with `-target=konnect_ai_gateway_model.chat` added to the plan, then run them again without it.
+commands with `-target=konnect_ai_gateway_model.chat -target=konnect_ai_gateway_model.by_name` added to the plan, then run them again without it.
 
 The certificate is valid for 365 days. To replace it, run build step 1, deploy `both` with `allow_deletes`,
 then `docker compose up -d --force-recreate`. The gateways disconnect from Konnect in between, but keep
@@ -311,18 +328,19 @@ answering with the setup they have.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `503` with a region, JSON error "high demand" | Gemini is busy. It can affect either region, because both use the same model. | Try again. See the first gap below. |
+| `503` with a region, JSON error "high demand" | Gemini is busy. It can affect either region, because both use the same provider. | Try again, or choose `groq` |
 | `503` without a region, HTML page "No server is available" | No gateway is ready. After a start they need about 30 seconds. | Wait, then `docker compose ps` and `docker compose logs east` |
 | `no configuration file provided` | The command ran outside the project folder | Run it in the folder that holds `compose.yaml` |
 | `Choose a region first` | No Terraform workspace is selected | `export TF_WORKSPACE=east`, or `west` |
 | `Error asking for state migration action` on GitHub | A `backend "local"` block in `terraform/main.tf`. With a region selected, a fresh checkout then asks a question that nobody can answer. | Leave the block out. The state is found without it. |
 | `Backend initialization required` | The backend settings changed since the last `init` | `rm -rf terraform/.terraform`, then `terraform -chdir=terraform init`. This does not touch the state. |
 | Terraform plans to add everything again | It cannot find the region's file in `terraform/terraform.tfstate.d/` | Do not apply. Restore the state file first. |
+| `404` | The address does not exist, or the `model` field does not belong to it | Use a pair from [Models](#models) |
 | `401` | The token is missing, expired or meant for another API, or its app is not a consumer | Get a new token, and check `callers` |
 | `AADSTS7000215` | Entra ID does not accept the client secret | Create one with `az ad app credential reset --append` |
 | `Saved plan is stale` | The plan was already applied, or the state changed since | Run `plan` again |
 | `Required plugins are not installed` on GitHub | The lock file has no fingerprint of the provider for Linux | See the command below |
-| `400` or `403` from Google | The Gemini key is missing, wrong or restricted | Check `.env.gateway`, then recreate the gateways |
+| `400`, `401` or `403` with an error from Google or Groq | That provider's key is missing, wrong or restricted. The Groq value must start with `Bearer `. | Check `.env.gateway`, then recreate the gateways |
 | `429` | The provider's limit is used up | Wait, or use a paid tier |
 | Answer cut short, `finish_reason: length` | It reached `max_tokens`, which includes thinking | Raise `max_tokens` in `terraform/main.tf` |
 | Connection refused, `ECONNREFUSED` | The load balancer is not running, or Postman runs in a browser without its desktop agent | `docker compose up -d`, or use the Postman app |
@@ -341,19 +359,20 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 |---|---|---|
 | AI Gateway 2.x, not AI plugins on the API gateway | Providers and models are separate entities, and the API gateway is unaffected | decK does not manage it in Konnect |
 | Terraform for Konnect | Changes are reviewed as a plan, and removed items are deleted | Its state must be protected and kept current |
-| Docker Compose for the gateways | Keeps the Gemini key out of the Terraform state | Two tools to run |
+| One address per model, chosen by the caller | Each app decides on quality, speed and cost | The caller must handle a busy provider |
+| Docker Compose for the gateways | Keeps the provider keys out of the Terraform state | Two tools to run |
 | One control plane per region | A change reaches one region at a time, so a bad one can be caught in east | Two deployments, and the regions can differ in between |
 | Entra ID tokens, not API keys | Short-lived, managed centrally, and no caller secret in the gateway | Callers must request tokens |
 | The API gateway's Entra app is reused | Nothing new to register | One token works on both gateways |
 | Readiness check on `/status/ready` | A gateway gets traffic only once it has its setup | Does not detect a failing provider |
-| Another region is tried only if the connection fails | A question is never sent, or paid for, twice | An error from Gemini goes back to the app |
+| Another region is tried only if the connection fails | A question is never sent, or paid for, twice | An error from a provider goes back to the app |
 | `max_tokens` of 4096 | Caps the cost of one answer | Long answers can be cut short |
 
 | Gap | Effect | Next step |
 |---|---|---|
-| One model | Both regions fail when Gemini does | Add a backup model |
+| No automatic switch between providers | When one is busy, its callers get an error | Add the other provider as a second target of `chat`, tried only if the first fails |
 | No token limit per app | One caller can use the whole budget | Limit tokens, with a counter shared by both regions |
-| No prompt checks | Any text is sent to Google | Add a prompt guard and personal data removal |
+| No prompt checks | Any text is sent to the chosen provider | Add a prompt guard and personal data removal |
 | No scope or role check | Any registered caller can use every model | Define app roles and set `roles_required` |
 | Plain HTTP on `localhost` | Tokens travel unencrypted. Acceptable on one machine only. | Add TLS to the load balancer |
 | The pipeline does not test the live gateway | It checks the setup, not the answers | Run `test.sh` after a deployment, or host the gateways where GitHub can reach them |
