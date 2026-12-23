@@ -347,7 +347,7 @@ access token as its API key. Such clients send the key as `Authorization: Bearer
 | Task | How |
 |---|---|
 | Change the login, apps or default model | Edit `terraform/main.tf`, deploy east, test it, then deploy west. No restart is needed. |
-| Change the real model behind an address | Edit `model` in its file in `models/`, or `targets` for `chat` in `terraform/main.tf`, then deploy |
+| Change the real model behind an address | See [Changing the version of a model](#changing-the-version-of-a-model), or edit `targets` in `terraform/main.tf` for `chat`, then deploy |
 | Add a model | See [Onboarding a model](#onboarding-a-model) |
 | Add a provider | Put its key in `.env.gateway` and recreate the gateways. Then add it to `terraform/main.tf`, to `approved_providers` in `terraform/models.tf`, and to `ci/check_plan.py`. |
 | Add an MCP server | See [Onboarding an MCP server](#onboarding-an-mcp-server) |
@@ -438,7 +438,7 @@ Ask the app team for:
 | Who is contacted about cost or problems? | `owner` |
 | What is it for? | `description` |
 | Which approved provider: `gemini`, `groq` or `nvidia`? | `provider` |
-| Which of its models? | `model`, exactly as the provider writes it |
+| Which of its models? | `versions`, with `model` exactly as the provider writes it |
 | How sensitive is the data they will send? | `data` |
 | How long may one answer be? | `max_tokens`, which includes the model's thinking |
 | Which apps may use it? A new app also needs its Entra client ID in `callers` in `terraform/main.tf`. | `callers` |
@@ -454,12 +454,42 @@ Then:
 |---|---|
 | `provider` is on the approved list | Teams cannot send data to an unknown company, and never handle a provider key |
 | `confidential` data needs a provider approved for it. None is so far. | It leaves the company |
+| The shares of the versions add up to 100, and each version is listed once | It is clear what gets the requests |
 | `max_tokens` is from 1 to 4096 | Caps the cost of one answer |
 | `callers` names registered apps | Only those apps can use the model |
 | The name is not `chat`, `mcp` or `v1` | Those addresses are taken |
 | Unknown fields are refused | A spelling mistake cannot weaken a rule |
 
 To remove a model, delete its file and approve with `approve east deletes`.
+
+### Changing the version of a model
+
+One file holds all versions of a model. Its address stays the same, so apps change nothing.
+
+```yaml
+versions:
+  - model: old-version
+    share: 90
+  - model: new-version
+    share: 10
+```
+
+1. Test the new version directly at the provider.
+2. Add it with a small share, and deploy east, then west.
+3. Raise its share step by step, for example to 50, then 100.
+4. Remove the old version.
+
+To go back, set the new version to `share: 0` and the old one to 100. If the old version is already retired, replace it in one step.
+
+The `model` field of an answer shows which version gave it. This counts them over 20 requests:
+
+```bash
+for i in $(seq 20); do bash test.sh "Say hello" groq | grep -o '"model":"[^"]*"'; done | sort | uniq -c
+```
+
+`callers`, `data` and `max_tokens` apply to all versions. During the change, one user can get answers from both.
+If a version cannot be reached, Kong tries the other one. For a different provider, or if apps must choose the
+version themselves, use a second file.
 
 ### Onboarding an MCP server
 
@@ -609,7 +639,7 @@ answering with the setup they have.
 | `400`, `401` or `403` with an error from a provider | That provider's key is missing, wrong or restricted. The Groq and NVIDIA values must start with `Bearer `. | Check `.env.gateway`, then recreate the gateways |
 | `403` from a model | The app is not in `callers` in that model's file | Add it, then deploy |
 | `401`, `Invalid issuer` from NVIDIA | NVIDIA received the caller's Entra ID token instead of its own key | The provider needs its key under `auth.headers`, and the model needs the policy `remove-caller-token` |
-| `410`, "reached its end of life" | The provider has retired the model | Pick another from the provider's model list, test it, and change `model` in its file in `models/`. Callers change nothing. |
+| `410`, "reached its end of life" | The provider has retired the model | Pick another from the provider's model list, test it, and change it under `versions` in the file in `models/`. Callers change nothing. |
 | `429` | The provider's limit is used up | Wait, or use a paid tier |
 | Answer cut short, `finish_reason: length` | It reached `max_tokens`, which includes thinking | Raise `max_tokens` in the model's file in `models/`, or in `terraform/main.tf` for `chat` |
 | Connection refused, `ECONNREFUSED` | The load balancer is not running, or Postman runs in a browser without its desktop agent | `docker compose up -d`, or use the Postman app |
