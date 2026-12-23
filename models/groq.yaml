@@ -6,4 +6,6 @@ max_tokens: 4096
 callers: [kong-api]
 versions:
   - model: openai/gpt-oss-120b
-    share: 100
+    share: 50
+  - model: openai/gpt-oss-20b
+    share: 50
