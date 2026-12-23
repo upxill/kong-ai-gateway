@@ -1,0 +1,56 @@
+name: Checks
+
+# Runs on every pull request. Changes nothing.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+  validate:
+    name: Validate files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+
+      - name: No secrets in the repository
+        run: python3 ci/check_secrets.py
+
+      - name: Terraform format and syntax
+        run: |
+          terraform -chdir=terraform fmt -check -diff
+          terraform -chdir=terraform init -backend=false -lockfile=readonly > /dev/null
+          terraform -chdir=terraform validate
+
+      - name: Docker Compose, load balancer and script
+        run: |
+          touch endpoints.env .env.gateway
+          docker compose config --quiet
+          docker run --rm -v "$PWD/haproxy.cfg:/haproxy.cfg:ro" haproxy:lts haproxy -c -f /haproxy.cfg
+          shellcheck test.sh ci/deploy.sh
+
+  plan:
+    name: Show the plan
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+      - name: Plan
+        env:
+          KONNECT_TOKEN: ${{ secrets.KONNECT_TOKEN }}
+        run: bash ci/deploy.sh plan

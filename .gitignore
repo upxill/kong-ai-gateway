@@ -1,7 +1,6 @@
 # Secrets. These stay on this Mac.
 .env
 .env.*
-certs/
 *.key
 *.crt
 *.pem
@@ -15,5 +14,8 @@ certs/
 
 # Written by Terraform for Docker Compose
 endpoints.env
+
+# The public certificate is not a secret, and the pipeline needs it
+!certs/data-plane.crt
 
 .DS_Store

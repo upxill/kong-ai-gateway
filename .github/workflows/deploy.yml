@@ -1,0 +1,58 @@
+name: Deploy to Konnect
+
+# Started by hand: Actions > Deploy to Konnect > Run workflow
+# Applies terraform/ to Konnect, then commits the new state to main.
+on:
+  workflow_dispatch:
+    inputs:
+      allow_deletes:
+        description: Allow this deployment to delete or replace things in Konnect
+        type: boolean
+        default: false
+
+permissions:
+  contents: write # to commit the state
+
+# One deployment at a time. The state in Git has no lock of its own.
+concurrency:
+  group: konnect-deploy
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+  deploy:
+    name: Apply
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main # the newest state, even if this run waited for another one
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+
+      - name: Apply
+        env:
+          KONNECT_TOKEN: ${{ secrets.KONNECT_TOKEN }}
+          ALLOW_DELETES: ${{ inputs.allow_deletes }}
+        run: bash ci/deploy.sh apply
+
+      # These run even if the apply failed partway, so the state is never lost
+      - name: Commit the state
+        id: commit
+        if: always()
+        run: bash ci/deploy.sh save-state
+
+      - name: Keep a copy if the commit failed
+        if: always() && steps.commit.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-state
+          path: terraform/terraform.tfstate
+          retention-days: 7
