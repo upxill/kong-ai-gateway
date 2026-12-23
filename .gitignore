@@ -1,0 +1,19 @@
+# Secrets. These stay on this Mac.
+.env
+.env.*
+certs/
+*.key
+*.crt
+*.pem
+*.postman_environment.json
+
+# Terraform. The state is committed on purpose. Saved plans are not.
+.terraform/
+*.tfplan
+*.tfstate.backup
+*.tfstate.lock.info
+
+# Written by Terraform for Docker Compose
+endpoints.env
+
+.DS_Store

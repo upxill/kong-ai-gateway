@@ -1,0 +1,44 @@
+# East, west and the load balancer. Start with: docker compose up -d
+name: ai-gateway
+
+x-gateway: &gateway
+  image: kong/kong-ai-gateway:2.4.1
+  # Lets Kong read the private key through your group. 20 is "staff", the default group on a Mac.
+  group_add: ["${GATEWAY_GID:-20}"]
+  volumes:
+    - ./certs:/etc/kong/certs:ro
+  env_file:
+    - path: endpoints.env  # where Konnect is, written by Terraform
+    - path: .env.gateway   # secret: AI_GEMINI_API_KEY
+      format: raw          # takes the key exactly as it is
+  environment:
+    KONG_ROLE: data_plane
+    KONG_DATABASE: "off"
+    KONG_VITALS: "off"
+    KONG_KONNECT_MODE: "on"
+    KONG_NGINX_WORKER_PROCESSES: "1"
+    KONG_STATUS_LISTEN: 0.0.0.0:8100
+    KONG_CLUSTER_MTLS: pki
+    KONG_CLUSTER_CERT: /etc/kong/certs/data-plane.crt
+    KONG_CLUSTER_CERT_KEY: /etc/kong/certs/data-plane.key
+    KONG_LUA_SSL_TRUSTED_CERTIFICATE: system
+
+services:
+  # The regions are the same. Both use one control plane in Konnect.
+  east:
+    <<: *gateway
+    container_name: ai-east
+    hostname: ai-east
+
+  west:
+    <<: *gateway
+    container_name: ai-west
+    hostname: ai-west
+
+  lb:
+    image: haproxy:lts
+    container_name: ai-lb
+    ports:
+      - 127.0.0.1:8000:8000
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro

@@ -1,0 +1,282 @@
+# Kong AI Gateway: active-active in front of Google Gemini
+
+Reference implementation of Kong AI Gateway 2.x. Konnect hosts the control plane. Two self-managed
+gateways, east and west, run in Docker behind an HAProxy load balancer. Apps call one address with
+a token from Microsoft Entra ID, and ask for a model called `chat`. The gateway decides which real model
+answers, and holds the provider's key.
+
+Terraform manages everything in Konnect. Docker Compose runs the gateways.
+
+**Scope:** local proof of concept on macOS. It demonstrates behaviour, not production availability:
+everything shares one laptop. It is separate from the API gateway
+project, but shares its Entra ID app.
+
+**Contents:**
+[1 Architecture](#1-architecture) ·
+[2 Request lifecycle](#2-request-lifecycle) ·
+[3 Files](#3-files) ·
+[4 Build](#4-build) ·
+[5 Verification](#5-verification) ·
+[6 Operations](#6-operations) ·
+[7 Troubleshooting](#7-troubleshooting) ·
+[8 Decisions and gaps](#8-design-decisions-and-known-gaps)
+
+---
+
+## 1. Architecture
+
+![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares questions between two Kong AI Gateway containers, east and west. Both take their settings from one Konnect control plane and call Google Gemini.](docs/architecture.svg)
+
+| Component | Role | Production equivalent |
+|---|---|---|
+| Konnect | Stores the settings and receives usage data. Not in the request path. | Same, with one control plane per region |
+| `ai-east`, `ai-west` | Authentication, model mapping, provider credentials, proxying | One Kubernetes cluster per region |
+| `ai-lb` (HAProxy) | Health checks, round robin, failover | Azure Front Door |
+| Entra ID | Issues access tokens (OAuth 2.0 client credentials) | Same |
+| Gemini | Answers the questions | Two or more providers |
+
+### Entities
+
+| Entity | Name | Purpose | API gateway counterpart |
+|---|---|---|---|
+| Model provider | `gemini` | Where the model runs, and the key for it | Service |
+| Model | `chat` | The name apps ask for. Maps to `gemini-4-hydrogen` | Route |
+| Auth strategy | `entra-id` | Validates Entra ID tokens (OpenID Connect) | `openid-connect` plugin |
+| Consumer | `kong-api` | An Entra app that may call. `custom_id` is its client ID | Consumer |
+| Vault | `environment` | Lets the gateways read secrets from their own `AI_` variables | None |
+| Data plane certificate | `local-data-plane` | Lets the two gateways connect to Konnect | Same |
+
+Apps depend only on the name `chat`. Changing the model or provider needs no change in any app.
+
+## 2. Request lifecycle
+
+1. The app gets an access token from Entra ID with its client ID and secret.
+2. It sends `POST /v1/chat/completions` in the OpenAI format, with `"model": "chat"` and the token.
+3. HAProxy picks a healthy region.
+4. The gateway checks the token's signature, issuer, expiry and audience, then matches its `azp` claim to
+   a consumer. If anything fails, the call is refused and nothing reaches Gemini.
+5. It removes the token, maps `chat` to `gemini-4-hydrogen`, and adds the Gemini key
+   from its own environment.
+6. It converts Gemini's answer to the OpenAI format, including the token counts in `usage`.
+7. HAProxy adds `X-Region` to show which region answered.
+
+## 3. Files
+
+| Path | Purpose | In Git |
+|---|---|---|
+| `terraform/main.tf` | Everything that exists in Konnect | Yes |
+| `terraform/terraform.tfstate` | Terraform's record of what it created. No secrets. | Yes |
+| `compose.yaml` | East, west and the load balancer | Yes |
+| `haproxy.cfg` | Load balancing and health checks | Yes |
+| `test.sh` | Gets a token and asks a test question | Yes |
+| `docs/architecture.svg` | Architecture diagram used in this document | Yes |
+| `endpoints.env` | Konnect addresses, written by Terraform | No |
+| `.env.gateway` | **Secret.** The Gemini key | No |
+| `certs/` | **Private key** and certificate | No |
+
+### Credentials
+
+The Terraform provider does not treat API keys as secrets, so it would write them to the state as plain
+text. The state is in Git, so no key may pass through Terraform.
+
+| Credential | Used by | Stored in | In the Terraform state |
+|---|---|---|---|
+| Gemini key | The gateways, to call Google | `.env.gateway` | Only a reference: `{vault://environment/gemini-api-key}` |
+| Client secret | Apps, to get a token | Entra ID and the app. The gateway never sees it. | No |
+| Data plane private key | The gateways, to connect to Konnect | `certs/data-plane.key` | No, only the public certificate |
+| Konnect token | Terraform | Your terminal session | No |
+
+## 4. Build
+
+**Prerequisites:** Docker Desktop, Terraform 1.7 or later, a Konnect account and token, and a Gemini API key.
+
+```bash
+# 1. Certificate for the connection to Konnect
+mkdir -p certs
+openssl req -new -x509 -nodes -newkey rsa:2048 -days 365 -subj "/CN=ai-gateway" \
+  -keyout certs/data-plane.key -out certs/data-plane.crt
+chmod 640 certs/data-plane.key
+
+# 2. Gemini key, for the gateways only
+read -s "KEY?Gemini key: "; echo
+(umask 077; printf 'AI_GEMINI_API_KEY=%s\n' "$KEY" > .env.gateway); unset KEY
+
+# 3. Konnect
+read -s "KONNECT_TOKEN?Konnect token: "; export KONNECT_TOKEN; echo
+terraform -chdir=terraform init
+terraform -chdir=terraform plan -out=saved.tfplan
+terraform -chdir=terraform apply saved.tfplan
+terraform -chdir=terraform output -raw endpoints > endpoints.env
+
+# 4. Gateways
+docker compose up -d
+```
+
+## 5. Verification
+
+```bash
+docker compose ps
+read -s "CLIENT_SECRET?kong-api secret: "; export CLIENT_SECRET; echo
+bash test.sh "Say hello"
+bash test.sh "Say hello"
+```
+
+| # | Test | Expected |
+|---|---|---|
+| 1 | `docker compose ps` | `ai-east`, `ai-west` and `ai-lb` running |
+| 2 | `test.sh` twice | `200`, from a different region each time |
+| 3 | `docker compose stop east`, then `test.sh` | `200` from west |
+| 4 | `docker compose start east`, wait 20 seconds, then `test.sh` twice | East answers again |
+| 5 | The request below, without a token | `401` |
+| 6 | A token from an app that is not a consumer, such as `reports-app` | Refused |
+| 7 | `terraform -chdir=terraform plan` | No changes |
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+### Call it with curl
+
+Set `CLIENT_SECRET` as above. The first command gets a token, which lasts about an hour.
+
+```bash
+TOKEN=$(curl -s https://login.microsoftonline.com/d2b71c13-af02-4110-8fba-7459cec3dd52/oauth2/v2.0/token \
+  -d grant_type=client_credentials \
+  -d client_id=f23750c7-ecd1-4ab7-b9cd-18b340dd67eb \
+  -d scope=api://f23750c7-ecd1-4ab7-b9cd-18b340dd67eb/.default \
+  --data-urlencode "client_secret=$CLIENT_SECRET" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+
+curl -i http://localhost:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"model": "chat", "messages": [{"role": "user", "content": "Say hello"}]}'
+```
+
+### Call it with Postman
+
+Create an environment with a `client_secret` variable, marked as sensitive, then import these one at a
+time with **Import**.
+
+```bash
+curl --location 'https://login.microsoftonline.com/d2b71c13-af02-4110-8fba-7459cec3dd52/oauth2/v2.0/token' \
+  --data-urlencode 'grant_type=client_credentials' \
+  --data-urlencode 'client_id=f23750c7-ecd1-4ab7-b9cd-18b340dd67eb' \
+  --data-urlencode 'client_secret={{client_secret}}' \
+  --data-urlencode 'scope=api://f23750c7-ecd1-4ab7-b9cd-18b340dd67eb/.default'
+```
+
+```bash
+curl --location 'http://localhost:8000/v1/chat/completions' \
+  --header 'Content-Type: application/json' \
+  --header 'Authorization: Bearer {{access_token}}' \
+  --data '{"model": "chat", "messages": [{"role": "user", "content": "Say hello"}]}'
+```
+
+In the first request, add this under **Scripts > Post-response**. It saves the token for the second one:
+
+```javascript
+pm.environment.set("access_token", pm.response.json().access_token);
+```
+
+Do not export the environment into this folder, because it can contain the secret.
+
+### Call it from code
+
+Any OpenAI-compatible client works with the base URL `http://localhost:8000/v1`, the model `chat`, and an
+access token as its API key. Such clients send the key as `Authorization: Bearer`.
+
+## 6. Operations
+
+| Task | How |
+|---|---|
+| Change the setup | Edit `terraform/main.tf`, then plan and apply. Both regions update, with no restart. |
+| Change the model | Edit `targets` under the model, then plan and apply |
+| Replace the Gemini key | Write a new `.env.gateway` (build step 2), then `docker compose up -d --force-recreate east`, test, and repeat for `west` |
+| Let another app call | Add its name and client ID to `callers` in `terraform/main.tf`, then plan and apply |
+| Replace a client secret | In Entra ID. The gateway needs no change. |
+| Stop or start one region | `docker compose stop east`, `docker compose start east` |
+| Stop everything | `docker compose down`. Konnect keeps the setup. |
+| Upgrade the gateways | Change the image version in `compose.yaml`, then `docker compose up -d west`, test, and repeat for `east` |
+| Read the logs | `docker compose logs east` |
+| Move or rename this folder | See below |
+
+### Moving or renaming this folder
+
+The containers mount files from this folder by its full path, so stop them first and recreate them after:
+
+```bash
+docker compose down
+cd .. && mv kong-ai-gateway new-name && cd new-name
+docker compose up -d
+terraform -chdir=terraform plan
+```
+
+The plan should show no changes, because nothing in Konnect depends on the folder. If a folder with the
+new name already exists, `mv` puts this one inside it, so check first. Move the whole folder: `certs/`,
+`.env.gateway` and `endpoints.env` are not in Git.
+
+### Applying changes
+
+```bash
+terraform -chdir=terraform plan -out=saved.tfplan
+terraform -chdir=terraform apply saved.tfplan
+```
+
+Each saved plan works once. Run `plan` again before every `apply`.
+
+**Replacing something the model uses**, such as the login or the provider, takes two rounds. In one round,
+Terraform deletes the old item before the model has moved to the new one, and Konnect may refuse. Move the
+model first, then run the normal plan and apply to remove the old item:
+
+```bash
+terraform -chdir=terraform plan -out=saved.tfplan -target=konnect_ai_gateway_model.chat
+terraform -chdir=terraform apply saved.tfplan
+```
+
+Commit `terraform/terraform.tfstate` after every apply. Git gives no locking, so only one person should
+apply at a time.
+
+The certificate is valid for 365 days. To replace it, run build step 1 and step 3, then
+`docker compose up -d --force-recreate`.
+
+## 7. Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `503` with a region, JSON error "high demand" | Gemini is busy. It can affect either region, because both use the same model. | Try again. See the first gap below. |
+| `503` without a region, HTML page "No server is available" | No gateway is ready. After a start they need about 30 seconds. | Wait, then `docker compose ps` and `docker compose logs east` |
+| `no configuration file provided` | The command ran outside the project folder | Run it in the folder that holds `compose.yaml` |
+| Terraform plans to add everything again | It cannot find `terraform/terraform.tfstate` | Do not apply. Restore the state file first. |
+| `401` | The token is missing, expired or meant for another API, or its app is not a consumer | Get a new token, and check `callers` |
+| `AADSTS7000215` | Entra ID does not accept the client secret | Create one with `az ad app credential reset --append` |
+| `Saved plan is stale` | The plan was already applied, or the state changed since | Run `plan` again |
+| `400` or `403` from Google | The Gemini key is missing, wrong or restricted | Check `.env.gateway`, then recreate the gateways |
+| `429` | The provider's limit is used up | Wait, or use a paid tier |
+| Answer cut short, `finish_reason: length` | It reached `max_tokens`, which includes thinking | Raise `max_tokens` in `terraform/main.tf` |
+| Connection refused, `ECONNREFUSED` | The load balancer is not running, or Postman runs in a browser without its desktop agent | `docker compose up -d`, or use the Postman app |
+
+## 8. Design decisions and known gaps
+
+| Decision | Reason | Trade-off |
+|---|---|---|
+| AI Gateway 2.x, not AI plugins on the API gateway | Providers and models are separate entities, and the API gateway is unaffected | decK does not manage it in Konnect |
+| Terraform for Konnect | Changes are reviewed as a plan, and removed items are deleted | Its state must be protected and kept current |
+| Docker Compose for the gateways | Keeps the Gemini key out of the Terraform state | Two tools to run |
+| One control plane for both regions | One setup, one list of callers | A bad change reaches both regions at once |
+| Entra ID tokens, not API keys | Short-lived, managed centrally, and no caller secret in the gateway | Callers must request tokens |
+| The API gateway's Entra app is reused | Nothing new to register | One token works on both gateways |
+| Readiness check on `/status/ready` | A gateway gets traffic only once it has its setup | Does not detect a failing provider |
+| Another region is tried only if the connection fails | A question is never sent, or paid for, twice | An error from Gemini goes back to the app |
+| `max_tokens` of 4096 | Caps the cost of one answer | Long answers can be cut short |
+
+| Gap | Effect | Next step |
+|---|---|---|
+| One model | Both regions fail when Gemini does | Add a backup model |
+| No token limit per app | One caller can use the whole budget | Limit tokens, with a counter shared by both regions |
+| No prompt checks | Any text is sent to Google | Add a prompt guard and personal data removal |
+| No scope or role check | Any registered caller can use every model | Define app roles and set `roles_required` |
+| Plain HTTP on `localhost` | Tokens travel unencrypted. Acceptable on one machine only. | Add TLS to the load balancer |
+| Applied by hand | No second person reviews a plan | A pipeline that shows the plan, then applies it |
