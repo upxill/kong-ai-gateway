@@ -1,7 +1,7 @@
 # Kong AI Gateway: active-active in front of Google Gemini
 
-Reference implementation of Kong AI Gateway 2.x. Konnect hosts the control plane. Two self-managed
-gateways, east and west, run in Docker behind an HAProxy load balancer. Apps call one address with
+Reference implementation of Kong AI Gateway 2.x. Konnect hosts the control planes, one per
+region. Two self-managed gateways, east and west, run in Docker behind an HAProxy load balancer. Apps call one address with
 a token from Microsoft Entra ID, and ask for a model called `chat`. The gateway decides which real model
 answers, and holds the provider's key.
 
@@ -25,17 +25,19 @@ project, but shares its Entra ID app.
 
 ## 1. Architecture
 
-![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares questions between two Kong AI Gateway containers, east and west. Both take their settings from one Konnect control plane and call Google Gemini.](docs/architecture.svg)
+![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares questions between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and call Google Gemini.](docs/architecture.svg)
 
 | Component | Role | Production equivalent |
 |---|---|---|
-| Konnect | Stores the settings and receives usage data. Not in the request path. | Same, with one control plane per region |
+| Konnect | Stores the settings and receives usage data. One control plane per region. Not in the request path. | Same |
 | `ai-east`, `ai-west` | Authentication, model mapping, provider credentials, proxying | One Kubernetes cluster per region |
 | `ai-lb` (HAProxy) | Health checks, round robin, failover | Azure Front Door |
 | Entra ID | Issues access tokens (OAuth 2.0 client credentials) | Same |
 | Gemini | Answers the questions | Two or more providers |
 
 ### Entities
+
+Both regions have the same entities, each in its own control plane.
 
 | Entity | Name | Purpose | API gateway counterpart |
 |---|---|---|---|
@@ -44,7 +46,7 @@ project, but shares its Entra ID app.
 | Auth strategy | `entra-id` | Validates Entra ID tokens (OpenID Connect) | `openid-connect` plugin |
 | Consumer | `kong-api` | An Entra app that may call. `custom_id` is its client ID | Consumer |
 | Vault | `environment` | Lets the gateways read secrets from their own `AI_` variables | None |
-| Data plane certificate | `local-data-plane` | Lets the two gateways connect to Konnect | Same |
+| Data plane certificate | `local-data-plane` | Lets the gateway connect to Konnect | Same |
 
 Apps depend only on the name `chat`. Changing the model or provider needs no change in any app.
 
@@ -65,7 +67,7 @@ Apps depend only on the name `chat`. Changing the model or provider needs no cha
 | Path | Purpose | In Git |
 |---|---|---|
 | `terraform/main.tf` | Everything that exists in Konnect | Yes |
-| `terraform/terraform.tfstate` | Terraform's record of what it created. No secrets. | Yes |
+| `terraform/terraform.tfstate.d/` | Terraform's record of what it created, one file per region. No secrets. | Yes |
 | `compose.yaml` | East, west and the load balancer | Yes |
 | `haproxy.cfg` | Load balancing and health checks | Yes |
 | `test.sh` | Gets a token and asks a test question | Yes |
@@ -73,7 +75,7 @@ Apps depend only on the name `chat`. Changing the model or provider needs no cha
 | `.github/workflows/deploy.yml` | Applies `main` to Konnect, started by hand | Yes |
 | `ci/deploy.sh`, `ci/check_secrets.py` | The steps behind both workflows | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes |
-| `endpoints.env` | Konnect addresses, written by Terraform | No |
+| `endpoints.east.env`, `endpoints.west.env` | Konnect addresses, written by Terraform | No |
 | `.env.gateway` | **Secret.** The Gemini key | No |
 | `certs/data-plane.crt` | Public certificate. Terraform uploads it. | Yes |
 | `certs/data-plane.key` | **Secret.** The private key | No |
@@ -87,7 +89,7 @@ text. The state is in Git, so no key may pass through Terraform.
 |---|---|---|---|
 | Gemini key | The gateways, to call Google | `.env.gateway` | Only a reference: `{vault://environment/gemini-api-key}` |
 | Client secret | Apps, to get a token | Entra ID and the app. The gateway never sees it. | No |
-| Data plane private key | The gateways, to connect to Konnect | `certs/data-plane.key` | No, only the public certificate |
+| Data plane private key | Both gateways, to connect to Konnect | `certs/data-plane.key` | No, only the public certificate |
 | Konnect token | Terraform | The GitHub secret `KONNECT_TOKEN`, or your terminal session | No |
 
 ## 4. Build
@@ -108,9 +110,12 @@ read -s "KEY?Gemini key: "; echo
 # 3. Konnect
 read -s "KONNECT_TOKEN?Konnect token: "; export KONNECT_TOKEN; echo
 terraform -chdir=terraform init
-terraform -chdir=terraform plan -out=saved.tfplan
-terraform -chdir=terraform apply saved.tfplan
-terraform -chdir=terraform output -raw endpoints > endpoints.env
+for region in east west; do
+  terraform -chdir=terraform workspace new $region
+  terraform -chdir=terraform plan -out=$region.tfplan
+  terraform -chdir=terraform apply $region.tfplan
+  terraform -chdir=terraform output -raw endpoints > endpoints.$region.env
+done
 
 # 4. Gateways
 docker compose up -d
@@ -133,7 +138,8 @@ bash test.sh "Say hello"
 | 4 | `docker compose start east`, wait 20 seconds, then `test.sh` twice | East answers again |
 | 5 | The request below, without a token | `401` |
 | 6 | A token from an app that is not a consumer, such as `reports-app` | Refused |
-| 7 | `terraform -chdir=terraform plan` | No changes |
+| 7 | `bash test.sh "Say hello" east`, then `west` | `200` from that region, without the load balancer |
+| 8 | **Checks** on a pull request without changes to `terraform/` | No changes, for both regions |
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/v1/chat/completions \
@@ -196,7 +202,7 @@ access token as its API key. Such clients send the key as `Authorization: Bearer
 
 | Task | How |
 |---|---|
-| Change the setup | Edit `terraform/main.tf` and deploy. Both regions update, with no restart. |
+| Change the setup | Edit `terraform/main.tf`, deploy east, test it, then deploy west. No restart is needed. |
 | Change the model | Edit `targets` under the model, then deploy |
 | Replace the Gemini key | Write a new `.env.gateway` (build step 2), then `docker compose up -d --force-recreate east`, test, and repeat for `west` |
 | Let another app call | Add its name and client ID to `callers` in `terraform/main.tf`, then deploy |
@@ -215,29 +221,39 @@ The containers mount files from this folder by its full path, so stop them first
 docker compose down
 cd .. && mv kong-ai-gateway new-name && cd new-name
 docker compose up -d
-terraform -chdir=terraform plan
+TF_WORKSPACE=east terraform -chdir=terraform plan
 ```
 
 The plan should show no changes, because nothing in Konnect depends on the folder. If a folder with the
 new name already exists, `mv` puts this one inside it, so check first. Move the whole folder: `certs/`,
-`.env.gateway` and `endpoints.env` are not in Git.
+`.env.gateway` and the `endpoints` files are not in Git, except the public certificate.
 
 ### Applying changes
 
 Changes to `terraform/` go through GitHub. The only secret it needs is `KONNECT_TOKEN`.
 
 1. Make the change on a branch and open a pull request.
-2. **Checks** validates the files, looks for leaked keys, and shows the plan on the run's summary page.
+2. **Checks** validates the files, looks for leaked keys, and shows the plan of each region on the run's summary page.
 3. Review the plan and merge.
-4. Start **Actions > Deploy to Konnect > Run workflow**. It applies the plan, confirms that nothing is
-   left to change, and commits the new state to `main`.
-5. Run `git pull` before the next change, to get that state.
+4. Start **Actions > Deploy to Konnect > Run workflow** and choose a region:
+
+   | Region | What happens |
+   |---|---|
+   | `east` | Changes east only. Test it with `bash test.sh "Say hello" east`. |
+   | `west` | Changes west only. Run this once east is fine. |
+   | `both` | Changes both in one run. West starts only if east succeeded. |
+
+5. Run `git pull` before the next change, to get the new state.
+
+Until west is deployed too, the regions differ, and the load balancer can send a caller to either one.
+Pull requests show what is still waiting for each region.
 
 | Safeguard | Why |
 |---|---|
 | Deletes and replacements stop the deployment unless `allow_deletes` is ticked | An edit should not remove something by surprise |
 | With `allow_deletes`, the model moves first and the old item is deleted after | Otherwise the model would still use what is being deleted |
-| It stops if the state file is missing | Terraform would create a second AI Gateway |
+| `both` plans both regions before it changes either | A blocked delete in one region stops both |
+| It stops if a state file is missing | Terraform would create a second AI Gateway |
 | One deployment at a time | State in Git has no lock |
 | The state is committed even if the apply fails partway | Terraform must know what it already created |
 
@@ -247,14 +263,16 @@ The pipeline covers Konnect only. The gateways run on this Mac, which GitHub can
 **By hand**, if GitHub is unavailable. Run `git pull` first, and commit the state afterwards:
 
 ```bash
+export TF_WORKSPACE=east
 terraform -chdir=terraform plan -out=saved.tfplan
 terraform -chdir=terraform apply saved.tfplan
+unset TF_WORKSPACE
 ```
 
 Each saved plan works once. To replace something the model uses, such as the login, first run both
 commands with `-target=konnect_ai_gateway_model.chat` added to the plan, then run them again without it.
 
-The certificate is valid for 365 days. To replace it, run build step 1, deploy with `allow_deletes`,
+The certificate is valid for 365 days. To replace it, run build step 1, deploy `both` with `allow_deletes`,
 then `docker compose up -d --force-recreate`. The gateways disconnect from Konnect in between, but keep
 answering with the setup they have.
 
@@ -265,7 +283,8 @@ answering with the setup they have.
 | `503` with a region, JSON error "high demand" | Gemini is busy. It can affect either region, because both use the same model. | Try again. See the first gap below. |
 | `503` without a region, HTML page "No server is available" | No gateway is ready. After a start they need about 30 seconds. | Wait, then `docker compose ps` and `docker compose logs east` |
 | `no configuration file provided` | The command ran outside the project folder | Run it in the folder that holds `compose.yaml` |
-| Terraform plans to add everything again | It cannot find `terraform/terraform.tfstate` | Do not apply. Restore the state file first. |
+| `Choose a region first` | No Terraform workspace is selected | `export TF_WORKSPACE=east`, or `west` |
+| Terraform plans to add everything again | It cannot find the region's file in `terraform/terraform.tfstate.d/` | Do not apply. Restore the state file first. |
 | `401` | The token is missing, expired or meant for another API, or its app is not a consumer | Get a new token, and check `callers` |
 | `AADSTS7000215` | Entra ID does not accept the client secret | Create one with `az ad app credential reset --append` |
 | `Saved plan is stale` | The plan was already applied, or the state changed since | Run `plan` again |
@@ -290,7 +309,7 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | AI Gateway 2.x, not AI plugins on the API gateway | Providers and models are separate entities, and the API gateway is unaffected | decK does not manage it in Konnect |
 | Terraform for Konnect | Changes are reviewed as a plan, and removed items are deleted | Its state must be protected and kept current |
 | Docker Compose for the gateways | Keeps the Gemini key out of the Terraform state | Two tools to run |
-| One control plane for both regions | One setup, one list of callers | A bad change reaches both regions at once |
+| One control plane per region | A change reaches one region at a time, so a bad one can be caught in east | Two deployments, and the regions can differ in between |
 | Entra ID tokens, not API keys | Short-lived, managed centrally, and no caller secret in the gateway | Callers must request tokens |
 | The API gateway's Entra app is reused | Nothing new to register | One token works on both gateways |
 | Readiness check on `/status/ready` | A gateway gets traffic only once it has its setup | Does not detect a failing provider |

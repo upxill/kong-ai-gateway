@@ -7,10 +7,6 @@ x-gateway: &gateway
   group_add: ["${GATEWAY_GID:-20}"]
   volumes:
     - ./certs:/etc/kong/certs:ro
-  env_file:
-    - path: endpoints.env  # where Konnect is, written by Terraform
-    - path: .env.gateway   # secret: AI_GEMINI_API_KEY
-      format: raw          # takes the key exactly as it is
   environment:
     KONG_ROLE: data_plane
     KONG_DATABASE: "off"
@@ -24,16 +20,29 @@ x-gateway: &gateway
     KONG_LUA_SSL_TRUSTED_CERTIFICATE: system
 
 services:
-  # The regions are the same. Both use one control plane in Konnect.
+  # Each region has its own control plane in Konnect. Its endpoints file is written by Terraform.
+  # .env.gateway holds the secret AI_GEMINI_API_KEY. "raw" takes the key exactly as it is.
   east:
     <<: *gateway
     container_name: ai-east
     hostname: ai-east
+    env_file:
+      - path: endpoints.east.env
+      - path: .env.gateway
+        format: raw
+    ports:
+      - 127.0.0.1:8101:8000  # east only, for testing
 
   west:
     <<: *gateway
     container_name: ai-west
     hostname: ai-west
+    env_file:
+      - path: endpoints.west.env
+      - path: .env.gateway
+        format: raw
+    ports:
+      - 127.0.0.1:8102:8000  # west only, for testing
 
   lb:
     image: haproxy:lts

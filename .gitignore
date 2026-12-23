@@ -13,7 +13,7 @@
 *.tfstate.lock.info
 
 # Written by Terraform for Docker Compose
-endpoints.env
+endpoints*.env
 
 # The public certificate is not a secret, and the pipeline needs it
 !certs/data-plane.crt
