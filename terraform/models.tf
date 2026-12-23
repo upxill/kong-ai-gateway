@@ -83,6 +83,9 @@ resource "konnect_ai_gateway_policy" "token_limit" {
     }]
   })
 
+  # Created second, which keeps the order in local.model_policies
+  depends_on = [konnect_ai_gateway_policy.remove_caller_token]
+
   # Konnect fills in every other setting when it returns this, see main.tf. A new limit is a new policy,
   # and the models move to it before the old one is deleted.
   lifecycle {
@@ -196,11 +199,10 @@ resource "konnect_ai_gateway_model" "by_name" {
 }
 
 locals {
-  # The policies of each version. Konnect returns them sorted by their ID, and any other order would look like a change.
+  # The policies of each version. For models, Konnect returns them in this order, and any other would look like a
+  # change each time. Agents are different, see agents.tf.
   model_policies = {
-    for version, limit in local.token_limits : version => [
-      for id in sort([konnect_ai_gateway_policy.remove_caller_token.id, konnect_ai_gateway_policy.token_limit["${version}-${limit}"].id]) :
-      id == konnect_ai_gateway_policy.remove_caller_token.id ? konnect_ai_gateway_policy.remove_caller_token.name : konnect_ai_gateway_policy.token_limit["${version}-${limit}"].name
-    ]
+    for version, limit in local.token_limits :
+    version => [konnect_ai_gateway_policy.remove_caller_token.name, konnect_ai_gateway_policy.token_limit["${version}-${limit}"].name]
   }
 }
