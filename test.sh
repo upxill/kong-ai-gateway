@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Asks the AI Gateway a question, using a token from Entra ID.
 #   bash test.sh "question"              default model, through the load balancer
-#   bash test.sh "question" groq         choose the model: gemini, groq or chat
+#   bash test.sh "question" groq         choose the model: chat, or a file name from models/
 #   bash test.sh "question" groq east    one region only: east or west
 # Needs CLIENT_SECRET, a client secret of the Entra app kong-api. It asks if that is not set.
 set -euo pipefail

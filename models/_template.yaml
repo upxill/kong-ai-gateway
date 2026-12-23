@@ -1,0 +1,13 @@
+# Copy this file to models/<name>.yaml and open a pull request.
+# The file name becomes the address and the model name: models/support-chat.yaml is "support-chat" at /support-chat/v1
+# Never put a key or password in this file.
+
+owner: support-team@example.com       # who gets the call about cost or problems
+description: Answers customer questions
+provider: groq                        # one of the approved providers in terraform/models.tf
+model: openai/gpt-oss-120b            # the provider's own name for the model
+data: internal                        # what apps may send: public, internal or confidential
+max_tokens: 2048                      # the most one answer may use, 1 to 4096
+
+# Apps that may use it. They must be registered in terraform/main.tf, under "callers".
+callers: [kong-api]

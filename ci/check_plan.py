@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 MAX_TOKENS = 4096
 ISSUER = "https://login.microsoftonline.com/d2b71c13-af02-4110-8fba-7459cec3dd52/v2.0"
 ALLOWED_HOSTS = {"api.groq.com": "Groq", "integrate.api.nvidia.com": "NVIDIA"}
+OPEN_MODELS = {"chat"}  # every registered app may use these
 ALLOWED_BUILT_IN = {"gemini": "Google"}  # providers whose address Kong knows itself
 
 
@@ -56,12 +57,16 @@ for strategy in of_type("auth_strategy"):
         if wrong:
             login_problems.append(f"Login {entra.get('name')} {text}")
 
+app_groups = {item.get("name") for item in of_type("consumer_group") if str(item.get("name")).startswith("app-")}
 for model in models:
     name = model.get("name", "?")
     used = (model.get("access") or {}).get("auth_strategies") or []
     if not used:
         login_problems.append(f"Model {name} needs no login")
     login_problems += [f"Model {name} uses unknown login {login}" for login in used if login not in logins]
+    allowed = ((model.get("access") or {}).get("acls") or {}).get("allow") or []
+    if name not in OPEN_MODELS and not (allowed and set(allowed) <= app_groups):
+        login_problems.append(f"Model {name} does not say which apps may use it")
     if not model.get("targets"):
         provider_problems.append(f"Model {name} has no provider")
     for target in model.get("targets") or []:
@@ -120,7 +125,7 @@ for server in servers:
 
 if not models:
     print("FAIL  The plan leaves no models")
-report(login_problems, "Every model requires an Entra ID login from a registered app")
+report(login_problems, "Every model requires an Entra ID login, and all but the default name the apps that may use them")
 report(limit_problems, f"Every model is limited to {MAX_TOKENS} tokens or less per answer")
 report(provider_problems, f"Only allowed providers: {', '.join([*ALLOWED_BUILT_IN.values(), *ALLOWED_HOSTS.values()])}")
 report(key_problems, "Every provider has a key, and only as a reference")

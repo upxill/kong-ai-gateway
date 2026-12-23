@@ -1,0 +1,7 @@
+owner: platform-demo@example.com
+description: Google Gemini
+provider: gemini
+model: gemini-4-hydrogen
+data: internal
+max_tokens: 4096
+callers: [kong-api]
