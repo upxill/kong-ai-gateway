@@ -1,0 +1,8 @@
+# A public AI analyst that answers questions about AI tools. It allows 20 answers an hour.
+owner: platform-demo@example.com
+description: Agent Tools Research analyst
+url: https://agent-tools.cloud
+data: public
+access: read
+limit_per_minute: 10
+callers: [kong-api]
