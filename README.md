@@ -165,7 +165,7 @@ How a question is checked, for example a user pasting an API key into a question
 
 1. The gateway checks the token, the access to `groq` and the token limit.
 2. It compares the question with the patterns. `groq-key` matches.
-3. The app gets `400`, without the name of the pattern. Groq is never called, and no tokens are counted.
+3. The app gets `400` with `prompt pattern is blocked`, without the pattern itself. Groq is never called, and no tokens are counted.
 
 `terraform/guardrails.tf` makes one policy from the patterns:
 
@@ -993,8 +993,8 @@ answering with the setup they have.
 | `401` | The token is missing, expired or meant for another API, or its app is not a consumer | Get a new token, and check `callers` |
 | `403` from `/mcp/...` | The tool is not listed in that server's file, or the app is not in its `callers` | Change the file in `mcp/`, then deploy |
 | `403` from `/agents/...` | The app is not in `callers` in that agent's file | Add it, then deploy |
-| `403` with `error code: 1010` from `/agents/...` | The website protection of the agent, not the gateway. It refuses programs that do not say who they are. | Send a `User-Agent` header with the name of the app |
-| `400` for a question that looks normal | It matches a pattern of the [guardrails](#guardrails), or an earlier message in the conversation does | Reword it or remove that message. If the pattern is too strict, change it. |
+| `403` with `error code: 1010`, from Groq or from `/agents/...` | The website protection of the provider or agent, not the gateway. It refuses programs that do not say who they are. | Send a `User-Agent` header with the name of the app |
+| `400`, `prompt pattern is blocked`, for a question that looks normal | It matches a pattern of the [guardrails](#guardrails), or an earlier message in the conversation does | Reword it or remove that message. If the pattern is too strict, change it. |
 | `429` from `/agents/...` | The limit in the agent's file, or the agent's own limit | Wait, or raise `limit_per_minute` |
 | `test-tokens.sh` says that west still answers | The regions do not share the count | Check `docker compose exec redis redis-cli ping`, and that the policy has `custom_id` and a `sync_rate` of 1 |
 | `502` or `503` from `/mcp/everything` | The test server is not running, or still starting | `docker compose up -d`, then `docker compose logs mcp-everything` |
