@@ -1,6 +1,9 @@
 # Checks every question to a model against the patterns in guardrails.yaml, before it reaches a provider.
 # One policy for the whole gateway, so new models are covered without naming it.
 locals {
+  # When these policies run. MCP servers and agents do not send chat messages, and no model can have such an address.
+  models_only = "!http.path.startsWith(\"/mcp/\") && !http.path.startsWith(\"/agents/\")"
+
   guardrail_patterns = flatten([for group in yamldecode(file("${path.module}/guardrails.yaml")) : values(group)])
 
   guardrail_config = {
@@ -28,8 +31,7 @@ resource "konnect_ai_gateway_policy" "guardrail" {
   global       = true
   config       = jsonencode(local.guardrail_config)
 
-  # Only for models. MCP servers and agents do not send chat messages. No model can have an address like these.
-  condition = "!http.path.startsWith(\"/mcp/\") && !http.path.startsWith(\"/agents/\")"
+  condition = local.models_only
 
   # Konnect fills in every other setting when it returns this, see main.tf. So a changed pattern replaces the policy.
   lifecycle {

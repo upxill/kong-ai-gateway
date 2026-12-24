@@ -6,8 +6,8 @@ token from Microsoft Entra ID, and choose a model and version by its address, su
 The gateway finds the real model behind it, and holds the providers' keys. The MCP servers and
 agents of app teams are published through the same gateways, at `/mcp/<name>` and `/agents/<name>`.
 
-For every model, the gateways also limit the tokens each app may use, with one count for both regions, and block
-questions that contain secrets, card numbers or known attacks.
+For every model, the gateways also limit the tokens each app may use, with one count for both regions, hide
+emails and phone numbers, and block questions that contain secrets, card numbers or known attacks.
 
 App teams ask for a model, an MCP server or an agent with one YAML file. Nobody needs to write Terraform for that.
 
@@ -33,6 +33,7 @@ everything shares one laptop. It is separate from the API gateway project, but s
 [add an agent](#add-an-agent) ·
 [let another app in](#let-another-app-in) ·
 [change a guardrail](#guardrails) ·
+[hide personal data](#personal-data) ·
 [deploy](#applying-changes) ·
 [test MCP](#test-an-mcp-server) ·
 [test an agent](#test-an-agent) ·
@@ -42,16 +43,17 @@ everything shares one laptop. It is separate from the API gateway project, but s
 
 ## 1. Architecture
 
-![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares requests between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, an MCP server, Microsoft Learn or DeepWiki, or an A2A agent, Lex.NY or Agent Tools. Before a question reaches a model, the gateway checks the app's token limit in Redis and blocks secrets, card numbers and known attacks.](docs/architecture.svg)
+![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares requests between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, an MCP server, Microsoft Learn or DeepWiki, or an A2A agent, Lex.NY or Agent Tools. Before a question reaches a model, the gateway checks the app's token limit in Redis, hides emails and phone numbers with the help of the container ai-pii, and blocks secrets, card numbers and known attacks.](docs/architecture.svg)
 
 | Component | Role | Production equivalent |
 |---|---|---|
 | Konnect | Stores the settings and receives usage data. One control plane per region. Not in the request path. | Same |
-| `ai-east`, `ai-west` | Authentication, token limits, guardrails, model mapping, provider credentials, proxying | One Kubernetes cluster per region |
+| `ai-east`, `ai-west` | Authentication, token limits, personal data, guardrails, model mapping, provider credentials, proxying | One Kubernetes cluster per region |
 | `ai-lb` (HAProxy) | Health checks, round robin, failover | Azure Front Door |
 | Entra ID | Issues access tokens (OAuth 2.0 client credentials) | Same |
 | Gemini, Groq, NVIDIA | Answer the questions. The caller chooses. | Same |
 | `ai-redis` (Redis) | Counts the tokens each app uses, for both regions together, see [Token limits](#token-limits) | Azure Cache for Redis, with a copy in the other region |
+| `ai-pii` (Kong's PII service) | Finds emails and phone numbers in questions, see [Personal data](#personal-data) | One deployment in each cluster, with more than one copy |
 | MCP servers | Offer tools to apps. Microsoft Learn and DeepWiki are on the internet. The test server `mcp-everything` runs in Docker and is not in the diagram. | The servers of the app teams |
 | Agents | Work on a whole task by themselves. Lex.NY and Agent Tools are public agents on the internet. | The agents of the app teams |
 
@@ -67,6 +69,7 @@ Both regions have the same entities, each in its own control plane.
 | Agent | `ny-law`, `agent-tools` | A2A agents of app teams, each with its own address | Route |
 | Policy | `tokens-groq-20b-2000-a-minute` and others | The token limit of each model version | `ai-rate-limiting-advanced` plugin |
 | Policy | `guardrail-patterns` | Blocks secrets, card numbers and known attacks in questions to every model | `ai-prompt-guard` plugin |
+| Policy | `hide-personal-data` | Hides emails and phone numbers from every model, and puts them back in the answer | `ai-sanitizer` plugin |
 | Policy | `limit-10-per-minute` | The limits of the agents, one policy for each number in use | `rate-limiting` plugin |
 | Consumer group | `app-kong-api`, `app-reports-app` | One per app. Models and agents allow apps by group. | Consumer group |
 | Consumer group | `nobody` | Has no members. Only this group may use unlisted tools, so nobody can. | Consumer group |
@@ -181,6 +184,40 @@ To change a pattern, edit `terraform/guardrails.yaml` and add an example to `ci/
 all examples on the patterns before it asks for approval. A changed pattern replaces the policy, so it needs `deletes`
 in the comment, and there is no guardrail for a moment while it is replaced.
 
+### Personal data
+
+Emails and phone numbers never reach a provider. The gateway replaces them before the question leaves, and puts the real
+values back in the answer. This covers every model, and app teams cannot switch it off.
+
+```
+App sends:   Write to anna@example.com or call 212-555-0187
+Model gets:  Write to PLACEHOLDER0 or call PLACEHOLDER1
+App gets:    the answer, with the real email and number
+```
+
+The container `ai-pii` finds the values. The gateways send it the text inside Docker, so it is checked on this machine.
+
+| Setting in `terraform/personal-data.tf` | Value | Why |
+|---|---|---|
+| `anonymize` | `email`, `phone` | Both have a clear format. `general` adds names, but always with places and organizations, which spoils questions about them. |
+| `recover_redacted` | `true` | The app gets a usable answer |
+| `stop_on_error` | `true` | Without the container, the models refuse questions instead of sending them as they are |
+| `skip_logging_sanitized_items` | `true` | The hidden values are not written to a log |
+| `message_selection` | The whole conversation | Earlier answers hold the real values again |
+| `chunking` | On | Long texts are checked in parts |
+
+What app teams should know:
+
+- **No streaming.** The gateway needs the whole answer to put the values back, so it arrives at once.
+- **Names, addresses and places are not hidden.** Neither are emails at internal domains, such as `anna@corp.internal`.
+- **Other numbers can be hidden too.** A 10-digit order number looks like a phone number. The model cannot calculate with
+  it or compare it, but the answer shows it correctly.
+- **English only.** Other languages have their own image, see `compose.yaml`.
+- **MCP servers and agents** are left out.
+
+Start the container before the policy is deployed, or every question fails until it runs. A changed setting replaces the
+policy, so it needs `deletes` in the comment, and for a moment nothing is hidden.
+
 ### MCP servers
 
 Each file in `mcp/` publishes one server at `/mcp/<file name>`. The app team runs the server, and the gateway
@@ -220,8 +257,9 @@ app can use the whole agent or nothing: the gateway cannot allow single skills, 
 6. It converts the provider's answer to the OpenAI format, including the token counts in `usage`.
 7. HAProxy adds `X-Region` to show which region answered.
 
-For a model, it also checks the token limit of the app and then the [guardrails](#guardrails) before the question leaves,
-and counts the tokens after step 6. See [Token limits](#token-limits).
+For a model, it also does this before the question leaves, in this order: it checks the [token limit](#token-limits) of
+the app, hides [personal data](#personal-data), and applies the [guardrails](#guardrails). After step 6 it puts the
+personal data back and counts the tokens.
 
 For an MCP server, steps 1 to 4 are the same. The gateway then removes the token, checks that the app may use the
 tool, counts the call against the limit, and passes it to the server. A blocked tool gets `403` and never reaches it.
@@ -236,19 +274,21 @@ For an agent, it checks that the app may use the agent, instead of a tool.
 | `models/` | One file per model. `_template.yaml` is the form for app teams. | Yes |
 | `terraform/guardrails.yaml` | What no app may send to a model | Yes |
 | `terraform/guardrails.tf` | Turns those patterns into one policy for the whole gateway | Yes |
+| `terraform/personal-data.tf` | Which personal data is hidden from every model | Yes |
 | `terraform/mcp.tf` | Turns the files in `mcp/` into MCP servers, and holds the rules for them | Yes |
 | `mcp/` | One file per MCP server. `_template.yaml` is the form for app teams. | Yes |
 | `terraform/agents.tf` | Turns the files in `agents/` into agents with their limits, and holds the rules for them | Yes |
 | `agents/` | One file per agent. `_template.yaml` is the form for app teams. | Yes |
 | `test-tokens.sh` | Uses up a token limit in east, and checks that west refuses it too | Yes |
 | `test-guardrails.py` | Sends invented secrets and attacks, and checks that they are blocked | Yes |
+| `test-pii.py` | Checks that a model never sees emails and phone numbers, and that the app gets them back | Yes |
 | `test-token-removal.sh` | Checks that a server never sees the caller's token | Yes |
 | `test-access.sh` | Checks that an app without access is kept out | Yes |
 | `test-agent.py` | Shows the card of an agent and sends it a task through the gateway | Yes |
 | `.mcp.json`, `.codex/config.toml` | The MCP servers for VS Code, Claude Code and Codex. No secrets. | Yes |
 | `test-mcp.py` | Lists and uses the tools of an MCP server through the gateway | Yes |
 | `terraform/terraform.tfstate.d/` | Terraform's record of what it created, one file per region. No secrets. | Yes |
-| `compose.yaml` | East, west, the load balancer, Redis and the MCP test server | Yes |
+| `compose.yaml` | East, west, the load balancer, Redis, the PII service and the MCP test server | Yes |
 | `haproxy.cfg` | Load balancing and health checks | Yes |
 | `test.sh` | Gets a token and asks a test question | Yes |
 | `.github/workflows/checks.yml` | Validates every pull request and shows its plan | Yes |
@@ -325,7 +365,7 @@ bash test.sh "Say hello"
 
 | # | Test | Expected |
 |---|---|---|
-| 1 | `docker compose ps` | `ai-east`, `ai-west`, `ai-lb`, `ai-redis` and `mcp-everything` running |
+| 1 | `docker compose ps` | `ai-east`, `ai-west`, `ai-lb`, `ai-redis`, `ai-pii` and `mcp-everything` running |
 | 2 | `test.sh` twice | `200`, from a different region each time |
 | 3 | `docker compose stop east`, then `test.sh` | `200` from west |
 | 4 | `docker compose start east`, wait 20 seconds, then `test.sh` twice | East answers again |
@@ -341,7 +381,9 @@ bash test.sh "Say hello"
 | 14 | `bash test-tokens.sh` | `PASS` on every line: after using up `groq-20b` in east, west refuses it too |
 | 15 | `bash test-token-removal.sh` | `PASS`: no request reached the MCP test server with a token |
 | 16 | `python3 test-guardrails.py` | `PASS` on every line, for both regions |
-| 17 | **Checks** on a pull request without changes to `terraform/`, `models/`, `mcp/` or `agents/` | No changes, for both regions |
+| 17 | `python3 test-pii.py` | `PASS` on every line, for both regions |
+| 18 | `docker compose stop pii`, then `python3 test-pii.py --down`, then `docker compose start pii` | `PASS`: questions are refused while the container is down |
+| 19 | **Checks** on a pull request without changes to `terraform/`, `models/`, `mcp/` or `agents/` | No changes, for both regions |
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/v1/chat/completions \
@@ -938,6 +980,7 @@ be approved. Pull requests run the same checks, except the last one:
 | Every model has a limit of 4,096 tokens or less per answer | Unexpected cost |
 | Every model limits the tokens a minute of each app, counted for both regions together | One app using up a model for everyone |
 | Every question to a model is checked for secrets, card numbers and known attacks | A key or card number sent to a provider |
+| Emails and phone numbers are hidden from every model, and never logged | Personal data sent to a provider |
 | Models call only allowed providers, over HTTPS | Sending questions to an unknown company |
 | Every MCP server needs a login, blocks unlisted tools, and has a limit and a log | A tool that anyone can use, or use without a trace |
 | Every provider has a key, and only as a reference to the vault | A model that cannot answer, or a key in the state or in an issue |
@@ -994,6 +1037,8 @@ answering with the setup they have.
 | `403` from `/mcp/...` | The tool is not listed in that server's file, or the app is not in its `callers` | Change the file in `mcp/`, then deploy |
 | `403` from `/agents/...` | The app is not in `callers` in that agent's file | Add it, then deploy |
 | `403` with `error code: 1010`, from Groq or from `/agents/...` | The website protection of the provider or agent, not the gateway. It refuses programs that do not say who they are. | Send a `User-Agent` header with the name of the app |
+| Every model refuses every question, but MCP servers and agents work | The container `ai-pii` is not running, or still starting | `docker compose up -d pii`, then `docker compose logs pii` |
+| `PLACEHOLDER0` in an answer | The model changed the placeholder, so the gateway could not put the value back | Ask again, or tell the model to copy placeholders exactly |
 | `400`, `prompt pattern is blocked`, for a question that looks normal | It matches a pattern of the [guardrails](#guardrails), or an earlier message in the conversation does | Reword it or remove that message. If the pattern is too strict, change it. |
 | `429` from `/agents/...` | The limit in the agent's file, or the agent's own limit | Wait, or raise `limit_per_minute` |
 | `test-tokens.sh` says that west still answers | The regions do not share the count | Check `docker compose exec redis redis-cli ping`, and that the policy has `custom_id` and a `sync_rate` of 1 |
@@ -1041,6 +1086,8 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | A limit for each version | Versions differ in price and speed | An app that uses two versions has two limits |
 | One policy for everything removes the callers' tokens, and each model or agent has one policy of its own | Nothing can be published without the token rule. Konnect does not keep the order of several policies, which Terraform reports as a change every time. | A further rule for one model must also become a policy for everything, or replace its limit |
 | One guardrail for all models, set by the platform team | A new model is covered without doing anything | A team cannot have softer or stricter patterns of its own |
+| Personal data is hidden, not blocked | People can use a model for emails and calls without changing the question | No streaming, and one more container to run |
+| Without the PII service, models refuse questions | Personal data never leaves by accident | It is one more thing that can stop the models |
 | `max_tokens` of 4096 | Caps the cost of one answer | Long answers can be cut short |
 
 | Gap | Effect | Next step |
@@ -1050,7 +1097,9 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | `read` and `write` are what the app team says | The gateway cannot tell what a tool or an agent does | Check it during the review |
 | No limit per day or in money | 5,000 tokens a minute can still be 7.2 million a day | Add a second limit with a longer window |
 | Redis runs once, without TLS or a password | Enough inside Docker on one machine only. Without it, each region counts on its own. | A managed Redis with a copy in the other region |
-| Guardrails know only fixed patterns, and only in questions | Names, addresses, reworded attacks and harmful answers get through | Add personal data removal, then a safety model |
+| Guardrails know only fixed patterns, and only in questions | Reworded attacks and harmful answers get through | Add a safety model |
+| Names and addresses are not hidden | They reach the provider | Add `general` for models that work with customer data, if hiding places is acceptable there |
+| Both regions share one PII service | If it stops, the models stop in both regions | One in each region, with more than one copy |
 | Providers retire models, and nothing here warns about it | `410` until the model is changed | Check the provider's model list now and then, or run `test.sh` for each model on a schedule |
 | Plain HTTP on `localhost` | Tokens travel unencrypted. Acceptable on one machine only. | Add TLS to the load balancer |
 | The pipeline does not test the live gateway | It checks the setup, not the answers | Run `test.sh` after a deployment, or host the gateways where GitHub can reach them |
