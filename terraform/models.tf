@@ -140,7 +140,7 @@ resource "konnect_ai_gateway_model" "by_name" {
   }
 
   # The apps must be in their groups before a model asks for the group, and the policy for everything comes first
-  depends_on = [konnect_ai_gateway_consumer_group_member.app, konnect_ai_gateway_policy.remove_token_everywhere]
+  depends_on = [konnect_ai_gateway_consumer_group_member.app, konnect_ai_gateway_policy.remove_token_everywhere, konnect_ai_gateway_policy.guardrail]
 
   # The rules for the files. A broken rule stops the plan with its message.
   lifecycle {
