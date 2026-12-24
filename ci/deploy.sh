@@ -149,7 +149,7 @@ case "${1:-}" in
   apply)
     choose_regions "$(cat proposal/region)"
     # The plan is only valid for the files and state it was made from
-    git diff --quiet "$(cat proposal/commit)" HEAD -- terraform certs mcp models a2a ||
+    git diff --quiet "$(cat proposal/commit)" HEAD -- terraform certs settings.yaml apps mcp models a2a ||
       fail "The files or the state changed after this plan was made. Run Deploy to Konnect again and review the new plan."
     if [ "${ALLOW_DELETES:-false}" != true ] && grep -hq delete proposal/*.changes; then
       fail "Stopped, and nothing was changed. This plan deletes or replaces something. To accept that, comment: approve $(cat proposal/region) deletes"

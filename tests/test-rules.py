@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Check that every model gets the company rules, and that an app's own instructions still count.
 
-    python3 test-rules.py              both regions, with groq
-    python3 test-rules.py gemini       another model
-    python3 test-rules.py groq east    one region only: east or west
+    python3 tests/test-rules.py              both regions, with groq
+    python3 tests/test-rules.py gemini       another model
+    python3 tests/test-rules.py groq east    one region only: east or west
 
 Needs CLIENT_SECRET, a client secret of the Entra app kong-api. It asks if that is not set. Uses real tokens.
 """

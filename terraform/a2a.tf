@@ -17,7 +17,7 @@ resource "konnect_ai_gateway_policy" "agent_limit" {
   type         = "rate-limiting"
   config       = jsonencode({ minute = tonumber(each.key), limit_by = "consumer", policy = "local" })
 
-  # Konnect fills in every other setting when it returns this, see main.tf. A new limit is a new policy,
+  # Konnect fills in every other setting when it returns this, see login.tf. A new limit is a new policy,
   # and the agents move to it before the old one is deleted.
   lifecycle {
     ignore_changes        = [config]
@@ -83,7 +83,7 @@ resource "konnect_ai_gateway_agent" "team" {
     }
     precondition {
       condition     = try(length(each.value.callers) > 0 && alltrue([for caller in each.value.callers : contains(keys(local.callers), caller)]), false)
-      error_message = "a2a/${each.key}.yaml: callers must name at least one app, and each must be registered in terraform/main.tf."
+      error_message = "a2a/${each.key}.yaml: callers must name at least one app, and each must have a file in apps/."
     }
   }
 }

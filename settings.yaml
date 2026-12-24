@@ -1,0 +1,8 @@
+# Read by Terraform, the tests and the plan checks. These are identifiers, not secrets.
+# One "name: value" on each line, without a comment behind it.
+
+# The Entra ID tenant that people and apps belong to
+entra_tenant_id: d2b71c13-af02-4110-8fba-7459cec3dd52
+
+# The Entra app that tokens are issued for
+entra_api_id: f23750c7-ecd1-4ab7-b9cd-18b340dd67eb

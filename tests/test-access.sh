@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Checks that an app without access is kept out. Uses reports-app, which is registered but in no file.
-#   bash test-access.sh          east
-#   bash test-access.sh west     west
+# Checks that an app without access is kept out. Uses reports-app, which has a file in apps/, but is named in no other.
+#   bash tests/test-access.sh          east
+#   bash tests/test-access.sh west     west
 # Asks for a client secret of reports-app, not of kong-api.
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 
-export CLIENT_ID="6763401a-61a3-4ab9-8157-e03daa93a9a4"
+CLIENT_ID="$(sed -n 's/^client_id: *//p' ../apps/reports-app.yaml)"
+export CLIENT_ID
 region="${1:-east}"
 read -rsp "Client secret of reports-app (nothing shows as you paste): " CLIENT_SECRET
 echo

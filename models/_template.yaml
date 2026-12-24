@@ -4,11 +4,11 @@
 
 owner: support-team@example.com       # who gets the call about cost or problems
 description: Answers customer questions
-provider: groq                        # one of the approved providers in terraform/models.tf
+provider: groq                        # one of the approved providers in terraform/model-providers.tf
 data: internal                        # what apps may send: public, internal or confidential
 max_tokens: 2048                      # the most one answer may use, 1 to 4096
 
-# Apps that may use it. They must be registered in terraform/main.tf, under "callers".
+# Apps that may use it. Each needs a file in apps/.
 callers: [kong-api]
 
 # Every version, with your name for it. "model" is the provider's own name. "tokens_per_minute" is what each app

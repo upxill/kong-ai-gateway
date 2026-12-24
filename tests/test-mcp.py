@@ -1,24 +1,26 @@
 #!/usr/bin/env python3
 """Use an MCP server through the AI Gateway, as an AI app would.
 
-    python3 test-mcp.py everything                          list the tools you may use
-    python3 test-mcp.py everything echo message=hello       use a tool
-    python3 test-mcp.py everything echo message=hello east  one region only: east or west
-    python3 test-mcp.py --token                             only print a token, for tools such as VS Code
+    python3 tests/test-mcp.py everything                          list the tools you may use
+    python3 tests/test-mcp.py everything echo message=hello       use a tool
+    python3 tests/test-mcp.py everything echo message=hello east  one region only: east or west
+    python3 tests/test-mcp.py --token                             only print a token, for tools such as VS Code
 
 Needs CLIENT_SECRET, a client secret of the Entra app kong-api. It asks if that is not set.
 """
 import getpass
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
-TENANT = "d2b71c13-af02-4110-8fba-7459cec3dd52"
-API_ID = "f23750c7-ecd1-4ab7-b9cd-18b340dd67eb"
+SETTINGS = dict(re.findall(r"^(\w+): *(\S+)", (Path(__file__).resolve().parent.parent / "settings.yaml").read_text(), re.M))
+TENANT, API_ID = SETTINGS["entra_tenant_id"], SETTINGS["entra_api_id"]
 CLIENT_ID = os.environ.get("CLIENT_ID", API_ID)
 LOGIN = os.environ.get("LOGIN_URL", "https://login.microsoftonline.com")
 GATEWAYS = {None: os.environ.get("GATEWAY_URL", "http://localhost:8000"),

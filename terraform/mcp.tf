@@ -115,7 +115,7 @@ resource "konnect_ai_gateway_mcp_server" "team" {
         alltrue([for caller in concat(each.value.callers, flatten([for tool in each.value.tools : try(tool.callers, [])])) : contains(keys(local.callers), caller)]),
         false
       )
-      error_message = "mcp/${each.key}.yaml: callers must name at least one app, and each must be registered in terraform/main.tf."
+      error_message = "mcp/${each.key}.yaml: callers must name at least one app, and each must have a file in apps/."
     }
   }
 }

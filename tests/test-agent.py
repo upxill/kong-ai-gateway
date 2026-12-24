@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Use an A2A agent through the AI Gateway, as another app or agent would.
 
-    python3 test-agent.py ny-law                     show the agent's card
-    python3 test-agent.py ny-law "your question"     send it a task
-    python3 test-agent.py ny-law "question" east     one region only: east or west
+    python3 tests/test-agent.py ny-law                     show the agent's card
+    python3 tests/test-agent.py ny-law "your question"     send it a task
+    python3 tests/test-agent.py ny-law "question" east     one region only: east or west
 
-Needs CLIENT_SECRET, like test-mcp.py. It asks if that is not set.
+Needs CLIENT_SECRET, like tests/test-mcp.py. It asks if that is not set.
 """
 import json
 import os

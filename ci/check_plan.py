@@ -7,13 +7,15 @@ To allow a new provider or a higher limit, change the rules here in the same pul
 import json
 import re
 import sys
+from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 from guardrail_examples import ALLOWED, BLOCKED  # noqa: E402
 
+SETTINGS = dict(re.findall(r"^(\w+): *(\S+)", (Path(__file__).resolve().parent.parent / "settings.yaml").read_text(), re.M))
 MAX_TOKENS = 4096
-ISSUER = "https://login.microsoftonline.com/d2b71c13-af02-4110-8fba-7459cec3dd52/v2.0"
+ISSUER = f"https://login.microsoftonline.com/{SETTINGS['entra_tenant_id']}/v2.0"
 ALLOWED_HOSTS = {"api.groq.com": "Groq", "integrate.api.nvidia.com": "NVIDIA"}
 MODELS_ONLY = '!http.path.startsWith("/mcp/") && !http.path.startsWith("/agents/")'  # not models
 LOG_TYPES = {"http-log", "file-log", "tcp-log", "udp-log", "syslog", "loggly", "kafka-log", "opentelemetry", "zipkin"}

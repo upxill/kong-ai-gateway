@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks that the gateway removes the caller's token before a request reaches a server. It listens at the MCP test
 # server, and prints only how many requests carried a token, never the token itself.
-#   bash test-token-removal.sh          through the load balancer
-#   bash test-token-removal.sh west     one region only: east or west
+#   bash tests/test-token-removal.sh          through the load balancer
+#   bash tests/test-token-removal.sh west     one region only: east or west
 # Needs CLIENT_SECRET, a client secret of kong-api. It asks if that is not set.
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
@@ -15,7 +15,11 @@ export CLIENT_SECRET
 capture="$(mktemp)"
 trap 'rm -f "$capture"' EXIT
 
-docker exec mcp-everything sh -c \
+# "bash aks.sh test" sets RUNS_IN, because there the server runs in Azure
+server=(docker exec mcp-everything)
+[ "${RUNS_IN:-docker}" != aks ] || server=(kubectl --namespace ai-gateway exec deployment/mcp-everything --)
+
+"${server[@]}" sh -c \
   'apk add -q tcpdump && timeout 15 tcpdump -i any -A -s0 -l "tcp dst port 3001" 2>/dev/null' > "$capture" &
 sleep 6
 python3 test-mcp.py everything echo message=hello "$@"

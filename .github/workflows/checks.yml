@@ -32,12 +32,12 @@ jobs:
           terraform -chdir=terraform init -backend=false -lockfile=readonly > /dev/null
           terraform -chdir=terraform validate
 
-      - name: Docker Compose, load balancer and script
+      - name: Docker Compose, load balancer and scripts
         run: |
           touch endpoints.east.env endpoints.west.env .env.gateway
           docker compose config --quiet
           docker run --rm -v "$PWD/haproxy.cfg:/haproxy.cfg:ro" haproxy:lts haproxy -c -f /haproxy.cfg
-          shellcheck test.sh ci/*.sh
+          shellcheck aks.sh tests/*.sh ci/*.sh
 
   plan:
     name: Show the plan for ${{ matrix.region }}
