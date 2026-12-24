@@ -43,10 +43,17 @@ everything shares one laptop. It is separate from the API gateway project, but s
 
 ## 1. Architecture
 
-![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares requests between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, an MCP server, Microsoft Learn or DeepWiki, or an A2A agent, Lex.NY or Agent Tools. Each box has the colour of its company. Both gateways check and count the tokens of each app in Redis, hide emails and phone numbers with the help of the container ai-pii, and block questions to a model that contain secrets, card numbers or known attacks. Moving dots show requests going out and answers coming back, and a red dot shows a blocked question that turns back. Inside each gateway a request passes six steps: check the login, check the limit, hide emails and phone numbers, block secrets and attacks, swap the token for the key of the provider, and call the model, tool or agent. Steps 2 to 4 are only for models. The diagram plays three scenes: a normal day, where one question is answered and one with a secret is blocked; east is down, so the load balancer sends every question to west; and the token limit is used up, which both regions know from Redis, so they refuse with 429.](docs/ai-gateway-architecture.svg)
+![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares requests between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, an MCP server, Microsoft Learn or DeepWiki, or an A2A agent, Lex.NY or Agent Tools. Each box has the colour of its company. Both gateways check and count the tokens of each app in Redis, hide emails and phone numbers with the help of the container ai-pii, and block questions to a model that contain secrets, card numbers or known attacks. Moving dots show requests going out and answers coming back, and a red dot shows a blocked question that turns back. Inside each gateway a request passes six steps: check the login, check the limit, hide emails and phone numbers, block secrets and attacks, swap the token for the key of the provider, and call the model, tool or agent. Steps 2 to 4 are only for models. The app, the login, the models, MCP servers and agents light up one after the other. An MCP server gives an AI a tool: it is asked which tools it has, then one is called, and the result comes back. An agent does a whole job: its card is read first, then it gets a task, works on it by itself and returns the result. Groq shows how a model answers: it thinks, then writes word by word while the number of tokens goes up. It only knows PLACEHOLDER0, not the real email. The diagram plays three scenes: a normal day, where one question is answered and one with a secret is blocked; east is down, so the load balancer sends every question to west; and the token limit is used up, which both regions know from Redis, so they refuse with 429.](docs/architecture-animated.svg)
 
-The diagram plays three scenes of 10 seconds: a normal day, east is down, and the token limit is used up. The numbers are
-examples, for `groq-20b`.
+The diagram plays three scenes of about 15 seconds: a normal day, east is down, and the token limit is used up. All values
+are examples. The boxes on the right take turns and show what happens inside:
+
+| | Model | MCP server | A2A agent |
+|---|---|---|---|
+| Purpose | Writes an answer | Gives an AI a tool, for example a search | Does a whole job |
+| Inside | Thinks, then answers | Lists its tools, runs the one that is called, returns the result | Shows its card, takes a task, works through the steps by itself, returns the result |
+| Who decides the steps | The app | The app, or the AI that uses the tool | The agent |
+| What Kong adds, besides the login and the list of apps | Token limit, personal data, guardrails | Blocks tools that are not listed, limits calls | Limits calls |
 
 Each gateway does the same six steps, in this order:
 
@@ -317,7 +324,7 @@ For an agent, it checks that the app may use the agent, instead of a tool.
 | `ci/check_plan.py` | The rules a plan must meet before it can be approved | Yes |
 | `ci/guardrail_examples.py` | Invented examples that the guardrail must block or let through | Yes |
 | `ci/deploy.sh`, `ci/approval.sh`, `ci/check_secrets.py` | The steps behind the workflows | Yes |
-| `docs/ai-gateway-architecture.svg` | The diagram in [Architecture](#1-architecture) | Yes |
+| `docs/architecture-animated.svg` | The diagram in [Architecture](#1-architecture) | Yes |
 | `endpoints.east.env`, `endpoints.west.env` | Konnect addresses, written by Terraform | No |
 | `.env.gateway` | **Secret.** The provider keys: Gemini, Groq and NVIDIA | No |
 | `certs/data-plane.crt` | Public certificate. Terraform uploads it. | Yes |
