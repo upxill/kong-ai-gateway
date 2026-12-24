@@ -5,12 +5,17 @@ Prints one line per check, starting with PASS or FAIL. Any FAIL means the plan c
 To allow a new provider or a higher limit, change the rules here in the same pull request.
 """
 import json
+import re
 import sys
 from urllib.parse import urlsplit
+
+sys.dont_write_bytecode = True
+from guardrail_examples import ALLOWED, BLOCKED  # noqa: E402
 
 MAX_TOKENS = 4096
 ISSUER = "https://login.microsoftonline.com/d2b71c13-af02-4110-8fba-7459cec3dd52/v2.0"
 ALLOWED_HOSTS = {"api.groq.com": "Groq", "integrate.api.nvidia.com": "NVIDIA"}
+GUARD_SKIPS = '!http.path.startsWith("/mcp/") && !http.path.startsWith("/agents/")'  # not models
 OPEN_MODELS = {"chat"}  # every registered app may use these
 ALLOWED_BUILT_IN = {"gemini": "Google"}  # providers whose address Kong knows itself
 
@@ -162,11 +167,37 @@ for policy in of_type("policy"):
 budget_problems = [f"Model {model.get('name')} has no token limit for each app" for model in models
                    if not token_limits & set(model.get("policies") or [])]
 
+# The guardrail covers everything. An entity with a policy of the same type would use that one instead.
+guards = [policy for policy in of_type("policy") if policy.get("type") == "ai-prompt-guard"]
+guard_problems = []
+if len(guards) != 1:
+    guard_problems.append(f"There must be exactly one guardrail for all models, not {len(guards)}")
+for guard in guards:
+    config = json.loads(guard.get("config") or "{}")
+    for wrong, text in (
+        (not guard.get("global"), "does not cover every model"),
+        (guard.get("enabled") is False, "is switched off"),
+        (guard.get("condition") not in (None, "", GUARD_SKIPS), "skips more than MCP servers and agents"),
+        (bool(config.get("continue_on_detection")), "only reports, and does not block"),
+        ((config.get("message_selection") or {}).get("user") != {}, "does not check everything users write"),
+        (bool(config.get("log_blocked_content")), "writes blocked secrets to the log"),
+    ):
+        if wrong:
+            guard_problems.append(f"The guardrail {text}")
+    patterns = [re.compile(pattern) for pattern in config.get("deny_patterns") or []]
+    for name, text in BLOCKED.items():
+        if not any(pattern.search(text) for pattern in patterns):
+            guard_problems.append(f"The guardrail does not block {name}")
+    for name, text in ALLOWED.items():
+        if any(pattern.search(text) for pattern in patterns):
+            guard_problems.append(f"The guardrail blocks {name}")
+
 if not models:
     print("FAIL  The plan leaves no models")
 report(login_problems, "Every model requires an Entra ID login, and all but the default name the apps that may use them")
 report(limit_problems, f"Every model is limited to {MAX_TOKENS} tokens or less per answer")
 report(budget_problems, "Every model limits the tokens a minute of each app, counted for both regions together")
+report(guard_problems, "Every question to a model is checked for secrets, card numbers and known attacks")
 report(provider_problems, f"Only allowed providers: {', '.join([*ALLOWED_BUILT_IN.values(), *ALLOWED_HOSTS.values()])}")
 report(key_problems, "Every provider has a key, and only as a reference")
 report(token_problems, "Callers' tokens stay inside the gateway")

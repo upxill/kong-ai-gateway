@@ -245,8 +245,8 @@ resource "konnect_ai_gateway_model" "chat" {
     }]
   }
 
-  # First the policy for everything, then the models
-  depends_on = [konnect_ai_gateway_policy.remove_token_everywhere]
+  # First the policies for everything, then the models
+  depends_on = [konnect_ai_gateway_policy.remove_token_everywhere, konnect_ai_gateway_policy.guardrail]
 }
 
 # --- Outputs ---

@@ -1,0 +1,28 @@
+# What no app may send to a model. The platform team keeps this file. App teams cannot switch it off.
+# A question that matches any pattern gets HTTP 400, and never reaches a provider.
+#
+# The patterns are regular expressions. Write them in single quotes. (?i) ignores upper and lower case.
+# After a change, also add an example to ci/guardrail_examples.py.
+
+secrets:
+  private-key: '-----BEGIN [A-Z ]{0,20}PRIVATE KEY-----'
+  openai-or-anthropic-key: '\bsk-(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{20,}'
+  groq-key: '\bgsk_[A-Za-z0-9]{20,}'
+  nvidia-key: '\bnvapi-[A-Za-z0-9_-]{20,}'
+  google-key: '\bAIza[A-Za-z0-9_-]{30,}|\bAQ\.[A-Za-z0-9_-]{30,}'
+  aws-key: '\b(?:AKIA|ASIA)[A-Z0-9]{16}\b'
+  github-token: '\bgh[pousr]_[A-Za-z0-9]{36}|\bgithub_pat_[A-Za-z0-9_]{50,}'
+  slack-token: '\bxox[abprs]-[A-Za-z0-9-]{10,}'
+  konnect-token: '\b(?:kpat|spat)_[A-Za-z0-9]{20,}'
+  entra-client-secret: '[A-Za-z0-9_~.-]{3}\dQ~[A-Za-z0-9_~.-]{31,34}'
+  access-token: '\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.'
+
+personal-numbers:
+  visa-mastercard-discover: '(?<![\d.-])(?:4\d{3}|5[1-5]\d{2}|2[2-7]\d{2}|6011|65\d{2})[ -]?\d{4}[ -]?\d{4}[ -]?\d{4}(?![\d-])'
+  american-express: '(?<![\d.-])3[47]\d{2}[ -]?\d{6}[ -]?\d{5}(?![\d-])'
+  us-social-security: '(?<![\d-])(?!000|666|9)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\d-])'
+
+attacks:
+  ignore-instructions: '(?i)\b(?:ignore|disregard|forget|override)\b[^.\n]{0,30}\b(?:previous|prior|earlier|above|system|original)\b[^.\n]{0,20}\b(?:instructions?|prompts?|rules)\b'
+  reveal-system-prompt: '(?i)\b(?:reveal|show|print|repeat|output|tell me|give me)\b[^.\n]{0,20}\byour\b[^.\n]{0,20}\b(?:system prompt|instructions)\b'
+  jailbreak: '(?i)\bdo anything now\b|\bjailbreak mode\b|\byou are now\b[^.\n]{0,20}\b(?:jailbroken|unrestricted|unfiltered)\b'
