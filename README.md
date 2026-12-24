@@ -378,6 +378,7 @@ For an agent, it checks that the app may use the agent, instead of a tool.
 | `terraform/terraform.tfstate.d/` | Terraform's record of what it created, one file per region. No secrets. | Yes |
 | `compose.yaml` | East, west, the load balancer, Redis, the PII service and the MCP test server | Yes |
 | `haproxy.cfg` | Load balancing and health checks | Yes |
+| `test-all.sh` | Runs every test, and shows one line for each | Yes |
 | `test.sh` | Gets a token and asks a test question | Yes |
 | `.github/workflows/checks.yml` | Validates every pull request and shows its plan | Yes |
 | `.github/workflows/deploy.yml` | Makes a plan and opens an issue that asks for approval | Yes |
@@ -447,6 +448,17 @@ docker compose up -d
 ```
 
 ## 5. Verification
+
+**Everything at once**, in about 5 minutes, after a deployment or a change of the containers:
+
+```bash
+bash test-all.sh          # or: bash test-all.sh west
+```
+
+It asks once for the secret of `kong-api`, runs all tests below that need no change to the containers, and shows one line
+for each. Tests 3, 4 and 18, which stop a container, and test 19 are not in it.
+
+**One by one:**
 
 ```bash
 docker compose ps
@@ -1202,7 +1214,7 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | Both regions share one PII service | If it stops, the models stop in both regions | One in each region, with more than one copy |
 | Providers retire models, and nothing here warns about it | `410` until the model is changed | Check the provider's model list now and then, or run `test.sh` for each model on a schedule |
 | Plain HTTP on `localhost` | Tokens travel unencrypted. Acceptable on one machine only. | Add TLS to the load balancer |
-| The pipeline does not test the live gateway | It checks the setup, not the answers | Run `test.sh` after a deployment, or host the gateways where GitHub can reach them |
+| The pipeline does not test the live gateway | It checks the setup, not the answers | Run `bash test-all.sh` after a deployment, or host the gateways where GitHub can reach them |
 
 ### Planned: sign-in per person
 
