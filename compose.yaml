@@ -21,7 +21,7 @@ x-gateway: &gateway
 
 services:
   # Each region has its own control plane in Konnect. Its endpoints file is written by Terraform.
-  # .env.gateway holds the secrets AI_GEMINI_API_KEY, AI_GROQ_AUTH and AI_NVIDIA_AUTH. "raw" takes them exactly as they are.
+  # .env.gateway holds the secrets AI_GEMINI_API_KEY, AI_GROQ_AUTH, AI_NVIDIA_AUTH and AI_DATADOG_API_KEY. "raw" takes them exactly as they are.
   east:
     <<: *gateway
     container_name: ai-east
