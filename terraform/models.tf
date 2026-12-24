@@ -1,7 +1,7 @@
 # Models that app teams ask for. Each file in models/ holds one model with all its versions:
 #   /<file name>/v1             the default version
 #   /<file name>-<version>/v1   always that version
-# Files that start with "_" are ignored. The default model, chat, is in main.tf.
+# Files that start with "_" are ignored. The default model, chat, is below.
 locals {
   model_files = [for name in fileset("${path.module}/../models", "*.yaml") : name if !startswith(name, "_")]
   models = {
@@ -21,45 +21,6 @@ locals {
   token_limits = merge({ chat = 10000 }, [
     for name, file in local.models : { for key, version in try(file.versions, {}) : "${name}-${key}" => try(tonumber(version.tokens_per_minute), 0) }
   ]...)
-
-  # The providers that teams may choose from. Their keys are set up in main.tf.
-  # "confidential" says whether confidential data may be sent to that company.
-  approved_providers = {
-    gemini = {
-      name         = konnect_ai_gateway_model_provider.gemini.gemini.name
-      confidential = false
-    }
-    groq = {
-      name         = konnect_ai_gateway_model_provider.groq.openai.name
-      url          = "https://api.groq.com/openai/v1/chat/completions"
-      confidential = false
-    }
-    nvidia = {
-      name         = konnect_ai_gateway_model_provider.nvidia.openai.name
-      url          = "https://integrate.api.nvidia.com/v1/chat/completions"
-      confidential = false
-    }
-  }
-}
-
-# Kong gives access to a model by group, so each app has a group of its own
-resource "konnect_ai_gateway_consumer_group" "app" {
-  for_each     = local.callers
-  gateway_id   = konnect_ai_gateway.main.id
-  name         = "app-${each.key}"
-  display_name = "App ${each.key}"
-}
-
-resource "konnect_ai_gateway_consumer_group_member" "app" {
-  for_each          = local.callers
-  gateway_id        = konnect_ai_gateway.main.id
-  consumer_group_id = konnect_ai_gateway_consumer_group.app[each.key].id
-  consumer_id       = konnect_ai_gateway_consumer.caller[each.key].id
-
-  # When an app is removed: first take it off the models, then delete it
-  lifecycle {
-    create_before_destroy = true
-  }
 }
 
 # The token limit of each version. Kong checks it before a request, and counts the tokens after the answer, so the
@@ -87,12 +48,55 @@ resource "konnect_ai_gateway_policy" "token_limit" {
     }]
   })
 
-  # Konnect fills in every other setting when it returns this, see main.tf. A new limit is a new policy,
+  # Konnect fills in every other setting when it returns this, see login.tf. A new limit is a new policy,
   # and the models move to it before the old one is deleted.
   lifecycle {
     ignore_changes        = [config]
     create_before_destroy = true
   }
+}
+
+# The default model, at /v1. Every registered app may use it.
+# All other models come from the files in models/, see below.
+# max_tokens is the most one answer may use, including the model's thinking.
+resource "konnect_ai_gateway_model" "chat" {
+  gateway_id = konnect_ai_gateway.main.id
+
+  model = {
+    name         = "chat"
+    display_name = "Chat"
+    enabled      = true
+    capabilities = ["generate"]
+    formats      = [{ type = "openai" }]
+    policies     = [local.token_limit_names["chat"]] # its token limit is above
+
+    access = {
+      auth_strategies = [konnect_ai_gateway_auth_strategy.entra.openid_connect.name]
+    }
+
+    config = {
+      route = {
+        paths = ["/v1"]
+        model = {
+          body_param = "model"
+          values     = ["chat"]
+        }
+      }
+    }
+
+    targets = [{
+      name     = "gemini-4-hydrogen"
+      provider = konnect_ai_gateway_model_provider.gemini.gemini.name
+      config = {
+        gemini = {
+          max_tokens = 4096
+        }
+      }
+    }]
+  }
+
+  # First the policies for everything, then the models
+  depends_on = [konnect_ai_gateway_policy.remove_token_everywhere, konnect_ai_gateway_policy.guardrail, konnect_ai_gateway_policy.personal_data, konnect_ai_gateway_policy.company_rules]
 }
 
 resource "konnect_ai_gateway_model" "by_name" {
@@ -194,7 +198,7 @@ resource "konnect_ai_gateway_model" "by_name" {
     }
     precondition {
       condition     = try(length(each.value.settings.callers) > 0 && alltrue([for caller in each.value.settings.callers : contains(keys(local.callers), caller)]), false)
-      error_message = "models/${each.value.file}.yaml: callers must name at least one app, and each must be registered in terraform/main.tf."
+      error_message = "models/${each.value.file}.yaml: callers must name at least one app, and each must have a file in apps/."
     }
   }
 }

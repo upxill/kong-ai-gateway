@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Uses up the token limit of one model version in east only. West must then refuse it too, because both regions
 # share one count, while another version still works.
-#   bash test-tokens.sh                    groq-20b, then groq-120b
-#   bash test-tokens.sh groq-120b gemini   other versions
+#   bash tests/test-tokens.sh                    groq-20b, then groq-120b
+#   bash tests/test-tokens.sh groq-120b gemini   other versions
 # Needs CLIENT_SECRET, a client secret of kong-api. It asks if that is not set. Uses real tokens of the provider.
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1

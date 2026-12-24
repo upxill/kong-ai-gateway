@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Check that a model never sees emails and phone numbers, and that the app gets them back in the answer.
 
-    python3 test-pii.py              both regions, with groq
-    python3 test-pii.py gemini       another model
-    python3 test-pii.py groq east    one region only: east or west
-    python3 test-pii.py --down       after "docker compose stop pii": every question must be refused
-    python3 test-pii.py --steady     asks both regions 50 times whether the container always answers, in 2 minutes.
+    python3 tests/test-pii.py              both regions, with groq
+    python3 tests/test-pii.py gemini       another model
+    python3 tests/test-pii.py groq east    one region only: east or west
+    python3 tests/test-pii.py --down       after "docker compose stop pii": every question must be refused
+    python3 tests/test-pii.py --steady     asks both regions 50 times whether the container always answers, in 2 minutes.
                                      Uses no tokens: every question also breaks a guardrail, so none reaches a provider.
 
 It asks the model whether it can see a character that only the hidden value has.

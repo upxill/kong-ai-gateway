@@ -1,6 +1,6 @@
 """Examples of questions the guardrail must block or let through. All of them are invented.
 
-ci/check_plan.py tries them on the patterns of a plan, and test-guardrails.py on the real gateway.
+ci/check_plan.py tries them on the patterns of a plan, and tests/test-guardrails.py on the real gateway.
 The fake keys are put together here, so that no scanner takes them for real ones.
 """
 FILL = "A1b2C3d4E5f6G7h8J9k0"

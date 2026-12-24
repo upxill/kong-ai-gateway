@@ -33,7 +33,7 @@ resource "konnect_ai_gateway_policy" "guardrail" {
 
   condition = local.models_only
 
-  # Konnect fills in every other setting when it returns this, see main.tf. So a changed pattern replaces the policy.
+  # Konnect fills in every other setting when it returns this, see login.tf. So a changed pattern replaces the policy.
   lifecycle {
     ignore_changes       = [config]
     replace_triggered_by = [terraform_data.guardrail_config]

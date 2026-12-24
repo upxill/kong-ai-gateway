@@ -27,7 +27,7 @@ resource "konnect_ai_gateway_policy" "company_rules" {
   config       = jsonencode(local.company_rules_config)
   condition    = local.models_only
 
-  # Konnect fills in every other setting when it returns this, see main.tf. So a changed rule replaces the policy.
+  # Konnect fills in every other setting when it returns this, see login.tf. So a changed rule replaces the policy.
   lifecycle {
     ignore_changes       = [config]
     replace_triggered_by = [terraform_data.company_rules_config]

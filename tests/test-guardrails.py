@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Check that the gateway blocks secrets, card numbers and known attacks, and lets normal questions through.
 
-    python3 test-guardrails.py              both regions, with groq
-    python3 test-guardrails.py gemini       another model
-    python3 test-guardrails.py groq east    one region only: east or west
+    python3 tests/test-guardrails.py              both regions, with groq
+    python3 tests/test-guardrails.py gemini       another model
+    python3 tests/test-guardrails.py groq east    one region only: east or west
 
 Needs CLIENT_SECRET, a client secret of the Entra app kong-api. It asks if that is not set.
 All secrets and numbers it sends are invented. Only the allowed questions use tokens.
@@ -17,7 +17,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(HERE / "ci"))
+sys.path.insert(0, str(HERE.parent / "ci"))
 from guardrail_examples import ALLOWED, BLOCKED  # noqa: E402
 
 REGIONS = {"east": "http://localhost:8101", "west": "http://localhost:8102"}

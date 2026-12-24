@@ -1,0 +1,10 @@
+# Copy this file to apps/<name>.yaml and open a pull request.
+# The file name is the app's name everywhere: in "callers" of the other files, and in the logs.
+# Never put a client secret in this file. The gateway does not need it.
+
+owner: support-team@example.com       # who gets the call when the app misbehaves
+description: Answers customer questions
+client_id: 00000000-0000-0000-0000-000000000000 # "Application (client) ID" of the app in Entra ID
+
+# The app can now use the default model "chat". For anything else, add its name to "callers"
+# in the file of that model, MCP server or agent.

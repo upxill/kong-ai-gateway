@@ -1,0 +1,4 @@
+# No model, MCP server or agent names this app, on purpose: tests/test-access.sh checks that it is kept out.
+owner: platform-demo@example.com
+description: An app without access, for a test
+client_id: 6763401a-61a3-4ab9-8157-e03daa93a9a4

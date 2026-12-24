@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs every test and shows one line for each. Takes about 5 minutes, and uses a few real tokens.
-#   bash test-all.sh          both regions
-#   bash test-all.sh west     one region only: east or west
+#   bash tests/test-all.sh          both regions
+#   bash tests/test-all.sh west     one region only: east or west
 # It asks once for a client secret of kong-api. The one of reports-app is optional: press Enter to skip its test.
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
@@ -9,7 +9,7 @@ cd "$(dirname "$0")" || exit 1
 case "${1:-both}" in
   both) regions="east west"; one="" ;;
   east|west) regions="$1"; one="$1" ;;
-  *) echo "Usage: bash test-all.sh [east|west]" >&2; exit 1 ;;
+  *) echo "Usage: bash tests/test-all.sh [east|west]" >&2; exit 1 ;;
 esac
 
 if [ -z "${CLIENT_SECRET:-}" ]; then
@@ -56,6 +56,10 @@ run() {
 
 containers() {
   local name missing=0
+  if [ "${RUNS_IN:-docker}" = aks ]; then
+    kubectl --namespace ai-gateway wait --for=condition=Available deployment --all --timeout=60s
+    return
+  fi
   for name in ai-east ai-west ai-lb ai-redis ai-pii mcp-everything; do
     if [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" != true ]; then
       echo "FAIL  $name is not running. Start it with: docker compose up -d"

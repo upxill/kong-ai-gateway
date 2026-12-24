@@ -37,7 +37,7 @@ resource "konnect_ai_gateway_policy" "datadog" {
   global       = true # models, MCP servers and agents
   config       = jsonencode(local.datadog_config)
 
-  # Konnect fills in every other setting when it returns this, see main.tf. So a changed setting replaces the policy.
+  # Konnect fills in every other setting when it returns this, see login.tf. So a changed setting replaces the policy.
   lifecycle {
     ignore_changes       = [config]
     replace_triggered_by = [terraform_data.datadog_config]
