@@ -1,5 +1,5 @@
-# Copy this file to agents/<name>.yaml and open a pull request.
-# The file name becomes the address: agents/travel.yaml is served at /agents/travel
+# Copy this file to a2a/<name>.yaml and open a pull request.
+# The file name becomes the address: a2a/travel.yaml is served at /agents/travel
 # Never put a key or password in this file.
 
 owner: travel-team@example.com        # who gets the call when it breaks
