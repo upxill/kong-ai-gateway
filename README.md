@@ -43,7 +43,23 @@ everything shares one laptop. It is separate from the API gateway project, but s
 
 ## 1. Architecture
 
-![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares requests between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, an MCP server, Microsoft Learn or DeepWiki, or an A2A agent, Lex.NY or Agent Tools. Before a question reaches a model, the gateway checks the app's token limit in Redis, hides emails and phone numbers with the help of the container ai-pii, and blocks secrets, card numbers and known attacks.](docs/architecture.svg)
+![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares requests between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, an MCP server, Microsoft Learn or DeepWiki, or an A2A agent, Lex.NY or Agent Tools. Each box has the colour of its company. Both gateways check and count the tokens of each app in Redis, hide emails and phone numbers with the help of the container ai-pii, and block questions to a model that contain secrets, card numbers or known attacks. Moving dots show requests going out and answers coming back, and a red dot shows a blocked question that turns back. Inside each gateway a request passes six steps: check the login, check the limit, hide emails and phone numbers, block secrets and attacks, swap the token for the key of the provider, and call the model, tool or agent. Steps 2 to 4 are only for models. The diagram plays three scenes: a normal day, where one question is answered and one with a secret is blocked; east is down, so the load balancer sends every question to west; and the token limit is used up, which both regions know from Redis, so they refuse with 429.](docs/architecture.svg)
+
+The diagram plays three scenes of 10 seconds: a normal day, east is down, and the token limit is used up. The numbers are
+examples, for `groq-20b`.
+
+Each gateway does the same six steps, in this order:
+
+| Step | What happens | If it fails | Applies to |
+|---|---|---|---|
+| 1. Check login | Checks the Entra ID token, and that the app may use what it asks for | `401` or `403` | Everything |
+| 2. Check limit | Looks up how many tokens the app used in the last minute, with Redis. See [Token limits](#token-limits). | `429` | Models. MCP servers and agents have a limit in calls. |
+| 3. Hide emails | Replaces emails and phone numbers, with the PII service. See [Personal data](#personal-data). | `400` | Models |
+| 4. Block secrets | Refuses keys, card numbers and known attacks. See [Guardrails](#guardrails). | `400` | Models |
+| 5. Swap token | Takes off the caller's token, and adds the provider's own key | | Everything. Only models get a key. |
+| 6. Call model | Sends the request on. The answer comes back the same way: the gateway puts personal data back and counts the tokens. | The provider's error | Everything |
+
+A refused request never reaches a provider.
 
 | Component | Role | Production equivalent |
 |---|---|---|
@@ -212,6 +228,8 @@ What app teams should know:
 - **Names, addresses and places are not hidden.** Neither are emails at internal domains, such as `anna@corp.internal`.
 - **Other numbers can be hidden too.** A 10-digit order number looks like a phone number. The model cannot calculate with
   it or compare it, but the answer shows it correctly.
+- **When the container is down**, every question to a model gets `400` with `the sanitizer could not inspect the whole
+  text`. MCP servers and agents keep working, and the models are back as soon as the container is.
 - **English only.** Other languages have their own image, see `compose.yaml`.
 - **MCP servers and agents** are left out.
 
@@ -246,6 +264,8 @@ The gateway requires an Entra ID token, allows only the listed apps, limits call
 app can use the whole agent or nothing: the gateway cannot allow single skills, or see what the agent does itself.
 
 ## 2. Request lifecycle
+
+The [diagram](#1-architecture) shows what each gateway does, as six icons.
 
 1. The app gets an access token from Entra ID with its client ID and secret.
 2. It sends a `POST` request in the OpenAI format to the address of the model it wants, with the token.
@@ -297,7 +317,7 @@ For an agent, it checks that the app may use the agent, instead of a tool.
 | `ci/check_plan.py` | The rules a plan must meet before it can be approved | Yes |
 | `ci/guardrail_examples.py` | Invented examples that the guardrail must block or let through | Yes |
 | `ci/deploy.sh`, `ci/approval.sh`, `ci/check_secrets.py` | The steps behind the workflows | Yes |
-| `docs/architecture.svg` | Architecture diagram used in this document | Yes |
+| `docs/architecture.svg` | The diagram in [Architecture](#1-architecture) | Yes |
 | `endpoints.east.env`, `endpoints.west.env` | Konnect addresses, written by Terraform | No |
 | `.env.gateway` | **Secret.** The provider keys: Gemini, Groq and NVIDIA | No |
 | `certs/data-plane.crt` | Public certificate. Terraform uploads it. | Yes |
@@ -381,9 +401,10 @@ bash test.sh "Say hello"
 | 14 | `bash test-tokens.sh` | `PASS` on every line: after using up `groq-20b` in east, west refuses it too |
 | 15 | `bash test-token-removal.sh` | `PASS`: no request reached the MCP test server with a token |
 | 16 | `python3 test-guardrails.py` | `PASS` on every line, for both regions |
-| 17 | `python3 test-pii.py` | `PASS` on every line, for both regions |
+| 17 | `python3 test-pii.py` | `PASS` on every line, for both regions. It asks 14 questions, and waits when the provider's free plan allows fewer in a minute. |
 | 18 | `docker compose stop pii`, then `python3 test-pii.py --down`, then `docker compose start pii` | `PASS`: questions are refused while the container is down |
-| 19 | **Checks** on a pull request without changes to `terraform/`, `models/`, `mcp/` or `agents/` | No changes, for both regions |
+| 19 | `python3 test-pii.py --steady` | `PASS` on every line: the container answers every question, one by one, 20 at once, and after a pause. Uses no tokens. |
+| 20 | **Checks** on a pull request without changes to `terraform/`, `models/`, `mcp/` or `agents/` | No changes, for both regions |
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/v1/chat/completions \
@@ -1037,7 +1058,7 @@ answering with the setup they have.
 | `403` from `/mcp/...` | The tool is not listed in that server's file, or the app is not in its `callers` | Change the file in `mcp/`, then deploy |
 | `403` from `/agents/...` | The app is not in `callers` in that agent's file | Add it, then deploy |
 | `403` with `error code: 1010`, from Groq or from `/agents/...` | The website protection of the provider or agent, not the gateway. It refuses programs that do not say who they are. | Send a `User-Agent` header with the name of the app |
-| Every model refuses every question, but MCP servers and agents work | The container `ai-pii` is not running, or still starting | `docker compose up -d pii`, then `docker compose logs pii` |
+| `400`, `the sanitizer could not inspect the whole text` | The gateway got no usable answer from the container `ai-pii`. If it happens for every question, it is not running, or still starting. | `docker compose up -d pii`, then `docker compose logs pii`. If it happens now and then, run `python3 test-pii.py --steady`. |
 | `PLACEHOLDER0` in an answer | The model changed the placeholder, so the gateway could not put the value back | Ask again, or tell the model to copy placeholders exactly |
 | `400`, `prompt pattern is blocked`, for a question that looks normal | It matches a pattern of the [guardrails](#guardrails), or an earlier message in the conversation does | Reword it or remove that message. If the pattern is too strict, change it. |
 | `429` from `/agents/...` | The limit in the agent's file, or the agent's own limit | Wait, or raise `limit_per_minute` |
@@ -1052,7 +1073,7 @@ answering with the setup they have.
 | `401`, `Invalid issuer` from NVIDIA | NVIDIA received the caller's Entra ID token instead of its own key | The provider needs its key under `auth.headers`, and the policy `remove-caller-token-everywhere` must be on |
 | `410`, "reached its end of life" | The provider has retired the model | Pick another from the provider's model list, test it, and change it under `versions` in the file in `models/`. Callers of the default version change nothing. |
 | `429`, `rate limit exceeded` with the provider in the message | The app used up its `tokens_per_minute` | Wait a minute, or raise it in the model's file |
-| `429` with another message | The provider's own limit is used up | Wait, or use a paid tier |
+| `429` with another message | The provider's own limit is used up. Groq's free plan allows 10 questions a minute for `openai/gpt-oss-120b`, for all apps together. | Wait, or use a paid tier |
 | Answer cut short, `finish_reason: length` | It reached `max_tokens`, which includes thinking | Raise `max_tokens` in the model's file in `models/`, or in `terraform/main.tf` for `chat` |
 | Connection refused, `ECONNREFUSED` | The load balancer is not running, or Postman runs in a browser without its desktop agent | `docker compose up -d`, or use the Postman app |
 
