@@ -11,7 +11,7 @@ separately. When it is used up, the app gets `429` until the minute has passed.
 
 | Version | Tokens a minute for each app |
 |---|---|
-| `gemini-v4` | 10,000 |
+| `gemini-v4` | 1,000 |
 | `groq-120b` | 5,000 |
 | `groq-20b` | 2,000 |
 | `nvidia-v3-5` | 10,000 |

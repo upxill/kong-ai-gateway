@@ -8,4 +8,4 @@ default: v4
 versions:
   v4:
     model: gemini-4-hydrogen
-    tokens_per_minute: 10000
+    tokens_per_minute: 1000
