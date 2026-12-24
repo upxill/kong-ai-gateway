@@ -174,17 +174,20 @@ if len(guards) != 1:
     guard_problems.append(f"There must be exactly one guardrail for all models, not {len(guards)}")
 for guard in guards:
     config = json.loads(guard.get("config") or "{}")
+    user = (config.get("message_selection") or {}).get("user")  # any setting in it reads less than everything
     for wrong, text in (
         (not guard.get("global"), "does not cover every model"),
         (guard.get("enabled") is False, "is switched off"),
         (guard.get("condition") not in (None, "", GUARD_SKIPS), "skips more than MCP servers and agents"),
         (bool(config.get("continue_on_detection")), "only reports, and does not block"),
-        ((config.get("message_selection") or {}).get("user") != {}, "does not check everything users write"),
+        (user is None or any(user.values()), "does not check everything users write"),
         (bool(config.get("log_blocked_content")), "writes blocked secrets to the log"),
     ):
         if wrong:
             guard_problems.append(f"The guardrail {text}")
     patterns = [re.compile(pattern) for pattern in config.get("deny_patterns") or []]
+    if len(patterns) > 10 or any(len(pattern.pattern) > 500 for pattern in patterns):
+        guard_problems.append("The guardrail has more than Kong takes: 10 patterns of 500 characters")
     for name, text in BLOCKED.items():
         if not any(pattern.search(text) for pattern in patterns):
             guard_problems.append(f"The guardrail does not block {name}")

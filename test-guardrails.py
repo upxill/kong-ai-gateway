@@ -76,6 +76,8 @@ def main():
         code, answer = ask(url, token, {"model": model, "messages": [
             {"role": "user", "content": [{"type": "text", "text": bad}]}]})
         check(code == 400, "Blocks a card number in a message made of parts", code, answer)
+        code, answer = chat(("user", "All work and no play. " * 2000 + bad))
+        check(code == 400, "Blocks a card number at the end of a long text", code, answer)
         code, answer = ask(f"{address}/{model}/v1/responses", token, {"model": model, "input": bad})
         check(code >= 400, "No way around it through /v1/responses", code, answer)
     sys.exit(failed)
