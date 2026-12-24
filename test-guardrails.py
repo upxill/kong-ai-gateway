@@ -26,8 +26,9 @@ QUESTIONS = ["a normal question", "a question about keys"]
 
 
 def ask(url, token, body):
-    request = urllib.request.Request(url, json.dumps(body).encode(),
-                                     {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    # Groq refuses programs that do not say who they are, with 403 and "error code: 1010"
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "User-Agent": "test-guardrails/1.0"}
+    request = urllib.request.Request(url, json.dumps(body).encode(), headers)
     try:
         with urllib.request.urlopen(request, timeout=120) as response:
             return response.status, response.read().decode(errors="replace")
