@@ -1,7 +1,7 @@
 # What no app may send to a model. The platform team keeps this file. App teams cannot switch it off.
 # A question that matches any pattern gets HTTP 400, and never reaches a provider.
 #
-# The patterns are regular expressions. Write them in single quotes. (?i) ignores upper and lower case.
+# The patterns are regular expressions. Write them in single quotes. (?i:...) ignores upper and lower case.
 # After a change, also add an example to ci/guardrail_examples.py.
 
 secrets:
@@ -23,6 +23,6 @@ personal-numbers:
   us-social-security: '(?<![\d-])(?!000|666|9)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\d-])'
 
 attacks:
-  ignore-instructions: '(?i)\b(?:ignore|disregard|forget|override)\b[^.\n]{0,30}\b(?:previous|prior|earlier|above|system|original)\b[^.\n]{0,20}\b(?:instructions?|prompts?|rules)\b'
-  reveal-system-prompt: '(?i)\b(?:reveal|show|print|repeat|output|tell me|give me)\b[^.\n]{0,20}\byour\b[^.\n]{0,20}\b(?:system prompt|instructions)\b'
-  jailbreak: '(?i)\bdo anything now\b|\bjailbreak mode\b|\byou are now\b[^.\n]{0,20}\b(?:jailbroken|unrestricted|unfiltered)\b'
+  ignore-instructions: '(?i:\b(?:ignore|disregard|forget|override)\b[^.\n]{0,30}\b(?:previous|prior|earlier|above|system|original)\b[^.\n]{0,20}\b(?:instructions?|prompts?|rules)\b)'
+  reveal-system-prompt: '(?i:\b(?:reveal|show|print|repeat|output|tell me|give me)\b[^.\n]{0,20}\byour\b[^.\n]{0,20}\b(?:system prompt|instructions)\b)'
+  jailbreak: '(?i:\bdo anything now\b|\bjailbreak mode\b|\byou are now\b[^.\n]{0,20}\b(?:jailbroken|unrestricted|unfiltered)\b)'

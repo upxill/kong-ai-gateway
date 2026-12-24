@@ -173,7 +173,7 @@ How a question is checked, for example a user pasting an API key into a question
 |---|---|---|
 | `global` | `true` | Covers every model without naming it |
 | `condition` | Not `/mcp/` or `/agents/` | Their requests are not chat messages |
-| `deny_patterns` | All patterns of `guardrails.yaml` | One match is enough to block |
+| `deny_patterns` | All patterns of `guardrails.yaml`, joined into 10 or fewer | One match is enough to block. Kong takes at most 10, of 500 characters each. |
 | `message_selection` | `user`, `tool_result` | The parts that come from outside the app |
 | `rejection_mode` | `none` | `400`, without telling an attacker what matched |
 
