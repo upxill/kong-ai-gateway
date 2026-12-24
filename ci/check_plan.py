@@ -223,6 +223,25 @@ for hider in hiders:
         if wrong:
             hide_problems.append(f"The policy for personal data {text}")
 
+# The same for the company rules
+rules = [policy for policy in of_type("policy") if policy.get("type") == "ai-prompt-decorator"]
+rule_problems = []
+if len(rules) != 1:
+    rule_problems.append(f"There must be exactly one policy with company rules, not {len(rules)}")
+for rule in rules:
+    prompts = json.loads(rule.get("config") or "{}").get("prompts") or {}
+    text = "\n".join(message.get("content") or "" for message in prompts.get("prepend") or [])
+    for wrong, problem in (
+        (not rule.get("global"), "do not reach every model"),
+        (rule.get("enabled") is False, "are switched off"),
+        (rule.get("condition") not in (None, "", MODELS_ONLY), "skip more than MCP servers and agents"),
+        ([message.get("role") for message in prompts.get("prepend") or []] != ["system"], "must be one system message"),
+        (bool(prompts.get("append")), "must not change what the user asks"),
+        ("PLACEHOLDER0" not in text, "must tell the model to keep placeholders"),
+    ):
+        if wrong:
+            rule_problems.append(f"The company rules {problem}")
+
 if not models:
     print("FAIL  The plan leaves no models")
 report(login_problems, "Every model requires an Entra ID login, and all but the default name the apps that may use them")
@@ -230,6 +249,7 @@ report(limit_problems, f"Every model is limited to {MAX_TOKENS} tokens or less p
 report(budget_problems, "Every model limits the tokens a minute of each app, counted for both regions together")
 report(guard_problems, "Every question to a model is checked for secrets, card numbers and known attacks")
 report(hide_problems, "Emails and phone numbers are hidden from every model, and never logged")
+report(rule_problems, "Every model gets the company rules")
 report(provider_problems, f"Only allowed providers: {', '.join([*ALLOWED_BUILT_IN.values(), *ALLOWED_HOSTS.values()])}")
 report(key_problems, "Every provider has a key, and only as a reference")
 report(token_problems, "Callers' tokens stay inside the gateway")
