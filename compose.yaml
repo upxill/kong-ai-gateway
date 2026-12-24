@@ -51,6 +51,15 @@ services:
     container_name: ai-redis
     command: redis-server --save "" --appendonly no --maxmemory 64mb --maxmemory-policy volatile-ttl
 
+  # Finds emails and phone numbers in questions, so that the gateways can hide them. The text never leaves Docker.
+  # Without it, the models refuse every question. "en" is for English. It needs about 600 MB of memory.
+  pii:
+    image: kong/ai-pii-service:v0.4.0-en
+    container_name: ai-pii
+    restart: unless-stopped
+    environment:
+      GUNICORN_WORKERS: "1"
+
   # The official MCP test server. Plays the part of an app team, see mcp/everything.yaml
   mcp-everything:
     image: node:24-alpine

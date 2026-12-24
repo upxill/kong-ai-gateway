@@ -15,7 +15,7 @@ from guardrail_examples import ALLOWED, BLOCKED  # noqa: E402
 MAX_TOKENS = 4096
 ISSUER = "https://login.microsoftonline.com/d2b71c13-af02-4110-8fba-7459cec3dd52/v2.0"
 ALLOWED_HOSTS = {"api.groq.com": "Groq", "integrate.api.nvidia.com": "NVIDIA"}
-GUARD_SKIPS = '!http.path.startsWith("/mcp/") && !http.path.startsWith("/agents/")'  # not models
+MODELS_ONLY = '!http.path.startsWith("/mcp/") && !http.path.startsWith("/agents/")'  # not models
 OPEN_MODELS = {"chat"}  # every registered app may use these
 ALLOWED_BUILT_IN = {"gemini": "Google"}  # providers whose address Kong knows itself
 
@@ -178,14 +178,19 @@ for guard in guards:
     for wrong, text in (
         (not guard.get("global"), "does not cover every model"),
         (guard.get("enabled") is False, "is switched off"),
-        (guard.get("condition") not in (None, "", GUARD_SKIPS), "skips more than MCP servers and agents"),
+        (guard.get("condition") not in (None, "", MODELS_ONLY), "skips more than MCP servers and agents"),
         (bool(config.get("continue_on_detection")), "only reports, and does not block"),
         (user is None or any(user.values()), "does not check everything users write"),
         (bool(config.get("log_blocked_content")), "writes blocked secrets to the log"),
     ):
         if wrong:
             guard_problems.append(f"The guardrail {text}")
-    patterns = [re.compile(pattern) for pattern in config.get("deny_patterns") or []]
+    patterns = []
+    for pattern in config.get("deny_patterns") or []:
+        try:
+            patterns.append(re.compile(pattern))
+        except re.error as error:
+            guard_problems.append(f"The guardrail has a pattern with a mistake: {error}, in {pattern[:80]}")
     if len(patterns) > 10 or any(len(pattern.pattern) > 500 for pattern in patterns):
         guard_problems.append("The guardrail has more than Kong takes: 10 patterns of 500 characters")
     for name, text in BLOCKED.items():
@@ -195,12 +200,36 @@ for guard in guards:
         if any(pattern.search(text) for pattern in patterns):
             guard_problems.append(f"The guardrail blocks {name}")
 
+# The same for hiding personal data
+hiders = [policy for policy in of_type("policy") if policy.get("type") == "ai-sanitizer"]
+hide_problems = []
+if len(hiders) != 1:
+    hide_problems.append(f"There must be exactly one policy that hides personal data, not {len(hiders)}")
+for hider in hiders:
+    config = json.loads(hider.get("config") or "{}")
+    selection = config.get("message_selection") or {}
+    for wrong, text in (
+        (not hider.get("global"), "does not cover every model"),
+        (hider.get("enabled") is False, "is switched off"),
+        (hider.get("condition") not in (None, "", MODELS_ONLY), "skips more than MCP servers and agents"),
+        (not {"email", "phone"} <= set(config.get("anonymize") or []), "must hide emails and phone numbers"),
+        (config.get("host") != "pii", "sends questions to an unknown service"),
+        (config.get("stop_on_error") is not True, "lets questions through when its service is down"),
+        (config.get("skip_logging_sanitized_items") is not True, "writes personal data to the log"),
+        (any(selection.get(kind) is None or any(selection[kind].values()) for kind in ("user", "assistant", "tool_result")),
+         "does not read the whole conversation"),
+        (config.get("sanitization_mode") == "OUTPUT", "only covers answers"),
+    ):
+        if wrong:
+            hide_problems.append(f"The policy for personal data {text}")
+
 if not models:
     print("FAIL  The plan leaves no models")
 report(login_problems, "Every model requires an Entra ID login, and all but the default name the apps that may use them")
 report(limit_problems, f"Every model is limited to {MAX_TOKENS} tokens or less per answer")
 report(budget_problems, "Every model limits the tokens a minute of each app, counted for both regions together")
 report(guard_problems, "Every question to a model is checked for secrets, card numbers and known attacks")
+report(hide_problems, "Emails and phone numbers are hidden from every model, and never logged")
 report(provider_problems, f"Only allowed providers: {', '.join([*ALLOWED_BUILT_IN.values(), *ALLOWED_HOSTS.values()])}")
 report(key_problems, "Every provider has a key, and only as a reference")
 report(token_problems, "Callers' tokens stay inside the gateway")
