@@ -47,6 +47,8 @@ done
 # The provider has limits of its own, with another message
 result "East refuses $model" "$code" 429
 grep -qi "rate limit exceeded" "$work/body" || { echo "FAIL  This answer is not from the gateway: $(head -c 300 "$work/body")"; failed=1; }
+# The gateways exchange their counts every second
+sleep 3
 ask "$model" "$west"; result "West refuses it too, without having answered once" "$code" 429
 ask "$other" "$east"; result "$other still works, it has its own limit" "$code" 200
 [ "$failed" = 0 ] && echo "After a minute, $model works again"

@@ -154,7 +154,7 @@ token_limits = set()
 for policy in of_type("policy"):
     config = json.loads(policy.get("config") or "{}")
     if (policy.get("type") == "ai-rate-limiting-advanced" and policy.get("enabled") is not False
-            and config.get("strategy") == "redis"
+            and config.get("strategy") == "redis" and 1 <= (config.get("sync_rate") or 0) <= 5
             and all(rule.get("limits") and any(match.get("type") == "consumer" and match.get("key") == "custom_id" and match.get("partition_by")
                                                 for match in rule.get("match") or [])
                     for rule in config.get("policies") or [{}])):

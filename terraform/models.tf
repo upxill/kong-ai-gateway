@@ -65,7 +65,7 @@ resource "konnect_ai_gateway_consumer_group_member" "app" {
 # The token limit of each version. Kong checks it before a request, and counts the tokens after the answer, so the
 # last answer can go over it. Both regions count in the same Redis.
 resource "konnect_ai_gateway_policy" "token_limit" {
-  for_each     = { for version, limit in local.token_limits : "${version}-${limit}-per-minute" => { version = version, limit = limit } }
+  for_each     = { for version, limit in local.token_limits : "${version}-${limit}-a-minute" => { version = version, limit = limit } }
   gateway_id   = konnect_ai_gateway.main.id
   name         = "tokens-${each.key}"
   display_name = "${each.value.limit} tokens a minute for each app, ${each.value.version}"
@@ -73,9 +73,11 @@ resource "konnect_ai_gateway_policy" "token_limit" {
 
   config = jsonencode({
     # The count belongs to the version. Its default and its own address share it.
-    namespace = "tokens-${each.value.version}"
+    namespace = "tokens-a-minute-${each.value.version}"
     strategy  = "redis"
-    sync_rate = 0 # write every count at once, so that both regions see it
+    # Each gateway decides by its own memory, and exchanges the counts with Redis every second. With 0 it would
+    # write at once, but only learn what the other region used after an answer of its own.
+    sync_rate = 1
     redis     = { host = "redis", port = 6379 }
     policies = [{
       # Each app has its own count, by its Entra client ID. Its internal ID differs between the regions,
@@ -202,6 +204,6 @@ locals {
   # several, which looks like a change after every deployment.
   token_limit_names = {
     for version, limit in local.token_limits :
-    version => konnect_ai_gateway_policy.token_limit["${version}-${limit}-per-minute"].name
+    version => konnect_ai_gateway_policy.token_limit["${version}-${limit}-a-minute"].name
   }
 }
