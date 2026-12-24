@@ -6,6 +6,9 @@ token from Microsoft Entra ID, and choose a model and version by its address, su
 The gateway finds the real model behind it, and holds the providers' keys. The MCP servers and
 agents of app teams are published through the same gateways, at `/mcp/<name>` and `/agents/<name>`.
 
+For every model, the gateways also limit the tokens each app may use, with one count for both regions, and block
+questions that contain secrets, card numbers or known attacks.
+
 App teams ask for a model, an MCP server or an agent with one YAML file. Nobody needs to write Terraform for that.
 
 Terraform manages everything in Konnect, through GitHub Actions. Docker Compose runs the gateways.
@@ -29,6 +32,7 @@ everything shares one laptop. It is separate from the API gateway project, but s
 [add an MCP server](#add-an-mcp-server) ·
 [add an agent](#add-an-agent) ·
 [let another app in](#let-another-app-in) ·
+[change a guardrail](#guardrails) ·
 [deploy](#applying-changes) ·
 [test MCP](#test-an-mcp-server) ·
 [test an agent](#test-an-agent) ·
@@ -38,12 +42,12 @@ everything shares one laptop. It is separate from the API gateway project, but s
 
 ## 1. Architecture
 
-![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares requests between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, an MCP server, Microsoft Learn or DeepWiki, or an A2A agent, Lex.NY or Agent Tools.](docs/architecture.svg)
+![An app gets a token from Entra ID and calls a HAProxy load balancer, which shares requests between two Kong AI Gateway containers, east and west. Each takes its settings from its own Konnect control plane and calls the model the app chose, from Google Gemini, Groq or NVIDIA, an MCP server, Microsoft Learn or DeepWiki, or an A2A agent, Lex.NY or Agent Tools. Before a question reaches a model, the gateway checks the app's token limit in Redis and blocks secrets, card numbers and known attacks.](docs/architecture.svg)
 
 | Component | Role | Production equivalent |
 |---|---|---|
 | Konnect | Stores the settings and receives usage data. One control plane per region. Not in the request path. | Same |
-| `ai-east`, `ai-west` | Authentication, model mapping, provider credentials, proxying | One Kubernetes cluster per region |
+| `ai-east`, `ai-west` | Authentication, token limits, guardrails, model mapping, provider credentials, proxying | One Kubernetes cluster per region |
 | `ai-lb` (HAProxy) | Health checks, round robin, failover | Azure Front Door |
 | Entra ID | Issues access tokens (OAuth 2.0 client credentials) | Same |
 | Gemini, Groq, NVIDIA | Answer the questions. The caller chooses. | Same |
@@ -156,6 +160,22 @@ app teams cannot switch it off.
 - **MCP servers and agents** are left out, because their requests are not chat messages.
 - **Known limits:** patterns find only what they describe. A reworded attack gets through, and a harmless text that
   quotes one is blocked, and so is another 16-digit number that looks like a card.
+
+How a question is checked, for example a user pasting an API key into a question for `groq`:
+
+1. The gateway checks the token, the access to `groq` and the token limit.
+2. It compares the question with the patterns. `groq-key` matches.
+3. The app gets `400`, without the name of the pattern. Groq is never called, and no tokens are counted.
+
+`terraform/guardrails.tf` makes one policy from the patterns:
+
+| Setting | Value | Why |
+|---|---|---|
+| `global` | `true` | Covers every model without naming it |
+| `condition` | Not `/mcp/` or `/agents/` | Their requests are not chat messages |
+| `deny_patterns` | All patterns of `guardrails.yaml` | One match is enough to block |
+| `message_selection` | `user`, `tool_result` | The parts that come from outside the app |
+| `rejection_mode` | `none` | `400`, without telling an attacker what matched |
 
 To change a pattern, edit `terraform/guardrails.yaml` and add an example to `ci/guardrail_examples.py`. The pipeline tries
 all examples on the patterns before it asks for approval. A changed pattern replaces the policy, so it needs `deletes`
