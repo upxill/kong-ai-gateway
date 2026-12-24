@@ -290,7 +290,7 @@ who used which tool, but not what they sent. It removes the caller's token befor
 
 ### Agents
 
-Each file in `agents/` publishes one A2A agent at `/agents/<file name>`. A model answers and an MCP server offers
+Each file in `a2a/` publishes one A2A agent at `/agents/<file name>`. A model answers and an MCP server offers
 tools, but an agent takes a whole task and decides by itself how to do it. The app team runs the agent.
 
 | Address | Agent | What it does |
@@ -338,8 +338,8 @@ For an agent, it checks that the app may use the agent, instead of a tool.
 | `terraform/company-rules.tf` | Turns those rules into one policy for the whole gateway | Yes |
 | `terraform/mcp.tf` | Turns the files in `mcp/` into MCP servers, and holds the rules for them | Yes |
 | `mcp/` | One file per MCP server. `_template.yaml` is the form for app teams. | Yes |
-| `terraform/agents.tf` | Turns the files in `agents/` into agents with their limits, and holds the rules for them | Yes |
-| `agents/` | One file per agent. `_template.yaml` is the form for app teams. | Yes |
+| `terraform/a2a.tf` | Turns the files in `a2a/` into agents with their limits, and holds the rules for them | Yes |
+| `a2a/` | One file per agent. `_template.yaml` is the form for app teams. | Yes |
 | `test-tokens.sh` | Uses up a token limit in east, and checks that west refuses it too | Yes |
 | `test-guardrails.py` | Sends invented secrets and attacks, and checks that they are blocked | Yes |
 | `test-pii.py` | Checks that a model never sees emails and phone numbers, and that the app gets them back | Yes |
@@ -447,7 +447,7 @@ bash test.sh "Say hello"
 | 18 | `docker compose stop pii`, then `python3 test-pii.py --down`, then `docker compose start pii` | `PASS`: questions are refused while the container is down |
 | 19 | `python3 test-pii.py --steady` | `PASS` on every line: the container answers every question, one by one, 20 at once, and after a pause. Uses no tokens. |
 | 20 | `python3 test-rules.py` | `PASS` on every line, for both regions |
-| 21 | **Checks** on a pull request without changes to `terraform/`, `models/`, `mcp/` or `agents/` | No changes, for both regions |
+| 21 | **Checks** on a pull request without changes to `terraform/`, `models/`, `mcp/` or `a2a/` | No changes, for both regions |
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/v1/chat/completions \
@@ -922,7 +922,7 @@ This example adds `travel`:
    git checkout main
    git pull
    git checkout -b add-travel
-   cp agents/_template.yaml agents/travel.yaml
+   cp a2a/_template.yaml a2a/travel.yaml
    ```
 
 2. Fill it in:
@@ -940,7 +940,7 @@ This example adds `travel`:
 3. Open a pull request. **Checks** refuses a file that breaks a rule, with the file name and the reason:
 
    ```bash
-   git add agents/travel.yaml
+   git add a2a/travel.yaml
    git commit -m "Add travel"
    git push -u origin add-travel
    gh pr create --fill
@@ -991,7 +991,7 @@ To remove an app, take its name out of all files and out of `callers`, and appro
 
 ### Applying changes
 
-Changes to `terraform/`, `models/`, `mcp/` and `agents/` go through GitHub. The only secret it needs is `KONNECT_TOKEN`.
+Changes to `terraform/`, `models/`, `mcp/` and `a2a/` go through GitHub. The only secret it needs is `KONNECT_TOKEN`.
 
 1. Make the change on a branch and open a pull request.
 2. **Checks** validates the files, looks for leaked keys, and shows the plan of each region on the run's summary page.
@@ -1137,7 +1137,7 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | Terraform for Konnect | Changes are reviewed as a plan, and removed items are deleted | Its state must be protected and kept current |
 | One address per model, chosen by the caller | Each app decides on quality, speed and cost | The caller must handle a busy provider |
 | No automatic switch to another model | An app gets exactly the model it asked for, and its question goes to one company only | When a provider is busy or out of quota, its models return an error, `chat` included |
-| One file per model, MCP server and agent | App teams fill in a form and need no Terraform | A new field needs a change in `models.tf`, `mcp.tf` or `agents.tf` |
+| One file per model, MCP server and agent | App teams fill in a form and need no Terraform | A new field needs a change in `models.tf`, `mcp.tf` or `a2a.tf` |
 | MCP requests are passed through | The app team keeps control of its server and tools | The gateway supports only servers that use Streamable HTTP |
 | Approval in an issue | GitHub's own approval step needs a public repository or an Enterprise plan | Anyone who can write to the repository can approve, including the author |
 | Docker Compose for the gateways | Keeps the provider keys out of the Terraform state | Two tools to run |
