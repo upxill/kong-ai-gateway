@@ -35,6 +35,7 @@ everything shares one laptop. It is separate from the API gateway project, but s
 [change a guardrail](#guardrails) ·
 [hide personal data](#personal-data) ·
 [change the company rules](#company-rules) ·
+[see who uses what](#logs-in-datadog) ·
 [deploy](#applying-changes) ·
 [test MCP](#test-an-mcp-server) ·
 [test an agent](#test-an-agent) ·
@@ -96,6 +97,7 @@ Both regions have the same entities, each in its own control plane.
 | Policy | `guardrail-patterns` | Blocks secrets, card numbers and known attacks in questions to every model | `ai-prompt-guard` plugin |
 | Policy | `hide-personal-data` | Hides emails and phone numbers from every model, and puts them back in the answer | `ai-sanitizer` plugin |
 | Policy | `company-rules` | Tells every model the company rules | `ai-prompt-decorator` plugin |
+| Policy | `log-to-datadog` | Sends one log entry for every request to Datadog, without its content | `http-log` plugin |
 | Policy | `limit-10-per-minute` | The limits of the agents, one policy for each number in use | `rate-limiting` plugin |
 | Consumer group | `app-kong-api`, `app-reports-app` | One per app. Models and agents allow apps by group. | Consumer group |
 | Consumer group | `nobody` | Has no members. Only this group may use unlisted tools, so nobody can. | Consumer group |
@@ -274,6 +276,28 @@ Model gets:  Company rules: - Answer in the language of the question. - If you a
 To change a rule, edit the file and deploy. A changed rule replaces the policy, so it needs `deletes` in the comment, and
 for a moment the models get no rules. The rule about placeholders must stay, and the pipeline checks that.
 
+### Logs in Datadog
+
+Both gateways send one log entry for every request to Datadog, for models, MCP servers and agents. Kong sends it directly
+with an API key, so there is no Datadog agent to run. It happens after the answer, so it does not slow the app down, and
+if Datadog cannot be reached, requests are answered as usual.
+
+| In the log | Field in Datadog | Answers |
+|---|---|---|
+| App | `@consumer.username` | Who uses it? |
+| Model, MCP server or agent | `@route.name` | What do they use? |
+| Status | `@response.status` | `200`, refused by a limit (`429`) or by a guardrail (`400`)? |
+| Tokens | `@ai.proxy.usage.total_tokens` | How much? |
+| Cost | `@ai.proxy.usage.cost` | How much money? |
+| Time in milliseconds | `@latencies.request` | How fast? |
+| Region | tag `region:east` or `region:west` | Where? |
+
+**Never in the log:** questions and answers, headers (with tokens and cookies), IP addresses, and what stands behind the
+`?` of an address. `terraform/datadog.tf` takes them out before sending, and the pipeline refuses a change that lets them in.
+
+To use another Datadog site, change `datadog_site` in `terraform/datadog.tf`. In Datadog, search the logs for
+`source:kong service:ai-gateway`.
+
 ### MCP servers
 
 Each file in `mcp/` publishes one server at `/mcp/<file name>`. The app team runs the server, and the gateway
@@ -334,6 +358,7 @@ For an agent, it checks that the app may use the agent, instead of a tool.
 | `terraform/guardrails.yaml` | What no app may send to a model | Yes |
 | `terraform/guardrails.tf` | Turns those patterns into one policy for the whole gateway | Yes |
 | `terraform/personal-data.tf` | Which personal data is hidden from every model | Yes |
+| `terraform/datadog.tf` | What is sent to Datadog, and what is left out | Yes |
 | `terraform/company-rules.yaml` | What every model is told before each question | Yes |
 | `terraform/company-rules.tf` | Turns those rules into one policy for the whole gateway | Yes |
 | `terraform/mcp.tf` | Turns the files in `mcp/` into MCP servers, and holds the rules for them | Yes |
@@ -361,7 +386,7 @@ For an agent, it checks that the app may use the agent, instead of a tool.
 | `ci/deploy.sh`, `ci/approval.sh`, `ci/check_secrets.py` | The steps behind the workflows | Yes |
 | `docs/ai-gateway-steps.svg` | The diagram in [Architecture](#1-architecture) | Yes |
 | `endpoints.east.env`, `endpoints.west.env` | Konnect addresses, written by Terraform | No |
-| `.env.gateway` | **Secret.** The provider keys: Gemini, Groq and NVIDIA | No |
+| `.env.gateway` | **Secret.** The keys for Gemini, Groq, NVIDIA and Datadog | No |
 | `certs/data-plane.crt` | Public certificate. Terraform uploads it. | Yes |
 | `certs/data-plane.key` | **Secret.** The private key | No |
 
@@ -375,6 +400,7 @@ text. The state is in Git, so no key may pass through Terraform.
 | Gemini key | The gateways, to call Google | `.env.gateway` | Only a reference: `{vault://environment/gemini-api-key}` |
 | Groq key | The gateways, to call Groq | `.env.gateway`, as `Bearer <key>` | Only a reference: `{vault://environment/groq-auth}` |
 | NVIDIA key | The gateways, to call NVIDIA | `.env.gateway`, as `Bearer <key>` | Only a reference: `{vault://environment/nvidia-auth}` |
+| Datadog API key | The gateways, to send logs | `.env.gateway` | Only a reference: `{vault://environment/datadog-api-key}` |
 | Client secret | Apps, to get a token | Entra ID and the app. The gateway never sees it. | No |
 | Data plane private key | Both gateways, to connect to Konnect | `certs/data-plane.key` | No, only the public certificate |
 | Konnect token | Terraform | The GitHub secret `KONNECT_TOKEN`, or your terminal session | No |
@@ -400,7 +426,10 @@ read -s "KEY?Gemini key: "; echo
 read -s "KEY?Groq key: "; echo
 printf 'AI_GROQ_AUTH=Bearer %s\n' "$KEY" >> .env.gateway
 read -s "KEY?NVIDIA key: "; echo
-printf 'AI_NVIDIA_AUTH=Bearer %s\n' "$KEY" >> .env.gateway; unset KEY
+printf 'AI_NVIDIA_AUTH=Bearer %s\n' "$KEY" >> .env.gateway
+read -s "KEY?Datadog API key: "; echo
+printf 'AI_DATADOG_API_KEY=%s\n' "$KEY" >> .env.gateway
+curl -s https://api.datadoghq.com/api/v1/validate -H @<(printf 'DD-API-KEY: %s' "$KEY"); unset KEY; echo
 
 # 3. Konnect
 read -s "KONNECT_TOKEN?Konnect token: "; export KONNECT_TOKEN; echo
@@ -1046,6 +1075,7 @@ be approved. Pull requests run the same checks, except the last one:
 | Every question to a model is checked for secrets, card numbers and known attacks | A key or card number sent to a provider |
 | Emails and phone numbers are hidden from every model, and never logged | Personal data sent to a provider |
 | Every model gets the company rules | A model that invents sources, or changes placeholders |
+| Logs hold no questions, answers, keys or addresses of people | Private data in Datadog, where many people can read it |
 | Models call only allowed providers, over HTTPS | Sending questions to an unknown company |
 | Every MCP server needs a login, blocks unlisted tools, and has a limit and a log | A tool that anyone can use, or use without a trace |
 | Every provider has a key, and only as a reference to the vault | A model that cannot answer, or a key in the state or in an issue |
@@ -1104,6 +1134,7 @@ answering with the setup they have.
 | `403` with `error code: 1010`, from Groq or from `/agents/...` | The website protection of the provider or agent, not the gateway. It refuses programs that do not say who they are. | Send a `User-Agent` header with the name of the app |
 | `400`, `the sanitizer could not inspect the whole text` | The gateway got no usable answer from the container `ai-pii`. If it happens for every question, it is not running, or still starting. | `docker compose up -d pii`, then `docker compose logs pii`. If it happens now and then, run `python3 test-pii.py --steady`. |
 | `PLACEHOLDER0` in an answer | The model changed the placeholder, so the gateway could not put the value back. The company rules ask it not to. | Ask again, or make the rule in `terraform/company-rules.yaml` stricter |
+| No logs in Datadog | The key or the site is wrong, or the gateways started before the key was in `.env.gateway` | Check the key as in [Build](#4-build), recreate the gateways, then `docker compose logs east \| grep http-log` |
 | `400`, `prompt pattern is blocked`, for a question that looks normal | It matches a pattern of the [guardrails](#guardrails), or an earlier message in the conversation does | Reword it or remove that message. If the pattern is too strict, change it. |
 | `429` from `/agents/...` | The limit in the agent's file, or the agent's own limit | Wait, or raise `limit_per_minute` |
 | `test-tokens.sh` says that west still answers | The regions do not share the count | Check `docker compose exec redis redis-cli ping`, and that the policy has `custom_id` and a `sync_rate` of 1 |
@@ -1154,6 +1185,7 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | Personal data is hidden, not blocked | People can use a model for emails and calls without changing the question | No streaming, and one more container to run |
 | Without the PII service, models refuse questions | Personal data never leaves by accident | It is one more thing that can stop the models |
 | One set of company rules for all models | Same behaviour everywhere, and app teams write only what is special to their app | Costs tokens on every question, and a model can still ignore a rule |
+| Logs go from Kong to Datadog directly | No agent to run, and the key stays with the gateways | Datadog charges by the number of log entries, and there are no metrics of the containers |
 | `max_tokens` of 4096 | Caps the cost of one answer | Long answers can be cut short |
 
 | Gap | Effect | Next step |
@@ -1165,6 +1197,7 @@ terraform -chdir=terraform providers lock -platform=darwin_arm64 -platform=linux
 | Redis runs once, without TLS or a password | Enough inside Docker on one machine only. Without it, each region counts on its own. | A managed Redis with a copy in the other region |
 | Guardrails know only fixed patterns, and only in questions | Reworded attacks and harmful answers get through | Add a safety model |
 | Names and addresses are not hidden | They reach the provider | Add `general` for models that work with customer data, if hiding places is acceptable there |
+| Nobody is told when something goes wrong | The logs are in Datadog, but without a dashboard or alerts | Add both, first for the PII service and for unusual cost |
 | Both regions share one PII service | If it stops, the models stop in both regions | One in each region, with more than one copy |
 | Providers retire models, and nothing here warns about it | `410` until the model is changed | Check the provider's model list now and then, or run `test.sh` for each model on a schedule |
 | Plain HTTP on `localhost` | Tokens travel unencrypted. Acceptable on one machine only. | Add TLS to the load balancer |

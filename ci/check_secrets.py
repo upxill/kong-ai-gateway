@@ -13,6 +13,7 @@ SECRETS = {
     "Google API key": re.compile(r"\bAIza[\w-]{30,}|\bAQ\.[\w-]{30,}"),
     "Groq API key": re.compile(r"\bgsk_\w{20,}"),
     "NVIDIA API key": re.compile(r"\bnvapi-[\w-]{20,}"),
+    "Datadog API key": re.compile(r"(?i)(dd|datadog)[-_]api[-_]key[\"'\s:=]+[0-9a-f]{32}\b"),
     "Konnect token": re.compile(r"\b(kpat|spat)_\w{20,}"),
 }
 SECRET_FIELDS = {"api_key", "client_secret", "personal_access_token", "service_account_json"}

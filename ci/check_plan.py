@@ -16,6 +16,8 @@ MAX_TOKENS = 4096
 ISSUER = "https://login.microsoftonline.com/d2b71c13-af02-4110-8fba-7459cec3dd52/v2.0"
 ALLOWED_HOSTS = {"api.groq.com": "Groq", "integrate.api.nvidia.com": "NVIDIA"}
 MODELS_ONLY = '!http.path.startsWith("/mcp/") && !http.path.startsWith("/agents/")'  # not models
+LOG_TYPES = {"http-log", "file-log", "tcp-log", "udp-log", "syslog", "loggly", "kafka-log", "opentelemetry", "zipkin"}
+PRIVATE_FIELDS = {"client_ip", "request.headers", "request.querystring", "response.headers", "ai.proxy.payload"}
 OPEN_MODELS = {"chat"}  # every registered app may use these
 ALLOWED_BUILT_IN = {"gemini": "Google"}  # providers whose address Kong knows itself
 
@@ -242,6 +244,27 @@ for rule in rules:
         if wrong:
             rule_problems.append(f"The company rules {problem}")
 
+# Logs leave the gateway, so they may go to Datadog only, and must not hold keys or what people write
+log_problems = []
+loggers = [policy for policy in of_type("policy") if policy.get("type") in LOG_TYPES]
+for logger in loggers:
+    config = json.loads(logger.get("config") or "{}")
+    removed = {field for field, code in (config.get("custom_fields_by_lua") or {}).items() if code == "return nil"}
+    url = urlsplit(config.get("http_endpoint") or "")
+    host = url.hostname or ""
+    for wrong, text in (
+        (logger.get("type") != "http-log", "is of a type that these rules do not cover"),
+        (url.scheme != "https" or not (host.startswith("http-intake.logs.") and host.endswith((".datadoghq.com", ".datadoghq.eu"))),
+         "sends logs to an unknown address"),
+        (any(not str(value).startswith("{vault://") for value in (config.get("headers") or {"": ""}).values()), "has its key in the plan"),
+        (not PRIVATE_FIELDS <= removed, f"must leave out {', '.join(sorted(PRIVATE_FIELDS - removed))}"),
+    ):
+        if wrong:
+            log_problems.append(f"The policy {logger.get('name')} {text}")
+for model in models:
+    if ((model.get("config") or {}).get("logging") or {}).get("payloads"):
+        log_problems.append(f"Model {model.get('name')} logs what apps send")
+
 if not models:
     print("FAIL  The plan leaves no models")
 report(login_problems, "Every model requires an Entra ID login, and all but the default name the apps that may use them")
@@ -250,6 +273,7 @@ report(budget_problems, "Every model limits the tokens a minute of each app, cou
 report(guard_problems, "Every question to a model is checked for secrets, card numbers and known attacks")
 report(hide_problems, "Emails and phone numbers are hidden from every model, and never logged")
 report(rule_problems, "Every model gets the company rules")
+report(log_problems, "Logs hold no questions, answers, keys or addresses of people")
 report(provider_problems, f"Only allowed providers: {', '.join([*ALLOWED_BUILT_IN.values(), *ALLOWED_HOSTS.values()])}")
 report(key_problems, "Every provider has a key, and only as a reference")
 report(token_problems, "Callers' tokens stay inside the gateway")
